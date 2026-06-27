@@ -8,21 +8,28 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.moseti.multitasker.data.SessionDetail
 import com.moseti.multitasker.data.SessionRepository
 import com.moseti.multitasker.data.SessionStats
 import com.moseti.multitasker.data.Settings
 import com.moseti.multitasker.services.TimerService
+import com.moseti.multitasker.sync.SupabaseClient
 import com.moseti.multitasker.sync.SyncManager
+import com.moseti.multitasker.sync.SyncWorker
 import com.moseti.multitasker.ui.HistoryPage
 import com.moseti.multitasker.ui.HomePage
+import com.moseti.multitasker.ui.LeaderboardPage
+import com.moseti.multitasker.ui.NamePromptDialog
 import com.moseti.multitasker.ui.SettingsPage
 import com.moseti.multitasker.ui.theme.MultiTaskerTheme
 import kotlinx.coroutines.launch
@@ -45,13 +52,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var repository: SessionRepository
     private lateinit var syncManager: SyncManager
 
+    private val supabaseUrl = "https://asstmcgoszlzyvgeuqmf.supabase.co"
+    private val supabaseAnonKey = "sb_publishable_u8vKQT_sCq8wO2F_J_Ym8w_OdwPqyik"
+    private val supabaseClient = SupabaseClient(supabaseUrl, supabaseAnonKey)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        repository = SessionRepository(this)
+        repository = SessionRepository(this, supabaseClient)
         syncManager = SyncManager(this)
-        com.moseti.multitasker.sync.SyncWorker.schedule(this)
+        SyncWorker.schedule(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -63,33 +74,52 @@ class MainActivity : ComponentActivity() {
         setContent {
             MultiTaskerTheme {
                 val navController = rememberNavController()
+                val scope = rememberCoroutineScope()
 
-                val sessions by repository.allSessions.collectAsStateWithLifecycle(initialValue = emptyList())
+                // ---- State ----
+                // Local Room sessions for HistoryPage
+                val localSessions by repository.allSessions.collectAsStateWithLifecycle(initialValue = emptyList())
+
+                // Supabase sessions for LeaderboardPage
+                var supabaseSessions by remember { mutableStateOf<List<SessionDetail>>(emptyList()) }
+                var isFetchingSessions by remember { mutableStateOf(false) }
+
                 val settings by repository.settingsFlow.collectAsStateWithLifecycle(initialValue = Settings())
                 val syncStatus by syncManager.status.collectAsStateWithLifecycle()
-                var stats by remember { mutableStateOf(SessionStats()) }
-                var leaderboardEntries by remember { mutableStateOf<List<com.moseti.multitasker.data.LeaderboardEntry>>(emptyList()) }
-                var leaderboardLoading by remember { mutableStateOf(false) }
-                val scope = androidx.compose.runtime.rememberCoroutineScope()
 
-                // Recompute stats whenever the session list changes.
-                androidx.compose.runtime.LaunchedEffect(sessions) {
+                var stats by remember { mutableStateOf(SessionStats()) }
+
+                // Recompute stats whenever local sessions change
+                LaunchedEffect(localSessions) {
                     stats = repository.getStats()
                 }
 
-                // One-time name prompt: settings start as Settings() (blank name) until
-                // DataStore loads, so gate on having actually loaded settings at least once.
+                // One-time name prompt
                 var settingsLoaded by remember { mutableStateOf(false) }
-                androidx.compose.runtime.LaunchedEffect(settings) { settingsLoaded = true }
-
+                LaunchedEffect(settings) { settingsLoaded = true }
                 if (settingsLoaded && settings.displayName.isBlank()) {
-                    com.moseti.multitasker.ui.NamePromptDialog(
+                    NamePromptDialog(
                         onConfirm = { name ->
                             scope.launch { repository.saveSettings(settings.copy(displayName = name)) }
                         }
                     )
                 }
 
+                // Supabase fetch function
+                val refreshSessions: () -> Unit = {
+                    scope.launch {
+                        isFetchingSessions = true
+                        supabaseSessions = repository.fetchAllSessionsFromSupabase()
+                        isFetchingSessions = false
+                    }
+                }
+
+                // Auto-fetch when app starts (optional – but we'll do it for Leaderboard on first open)
+                // Actually, LeaderboardPage will auto-fetch via LaunchedEffect, so we don't need to fetch here.
+                // But to keep the data ready, we could fetch once. It's fine either way.
+                // We'll just define the function and let LeaderboardPage call it.
+
+                // ---- Navigation ----
                 NavHost(navController = navController, startDestination = Home) {
                     composable<Home> {
                         HomePage(
@@ -103,23 +133,14 @@ class MainActivity : ComponentActivity() {
                             onStop = { sendTimerAction(TimerService.ACTION_STOP) },
                             onNavigateToHistory = { navController.navigate(History) },
                             onNavigateToSettings = { navController.navigate(SettingsScreen) },
-                            onNavigateToLeaderboard = {
-                                navController.navigate(Leaderboard)
-                                leaderboardLoading = true
-                                scope.launch {
-                                    leaderboardEntries = syncManager.fetchLeaderboard() ?: emptyList()
-                                    leaderboardLoading = false
-                                }
-                            }
+                            onNavigateToLeaderboard = { navController.navigate(Leaderboard) }
                         )
                     }
                     composable<History> {
                         HistoryPage(
-                            sessions = sessions,
+                            sessions = localSessions,
                             syncStatus = syncStatus,
-                            onSyncNow = {
-                                syncManager.launchSync()
-                            },
+                            onSyncNow = { syncManager.launchSync() },
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -134,11 +155,12 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     composable<Leaderboard> {
-                        com.moseti.multitasker.ui.LeaderboardPage(
-                            entries = leaderboardEntries,
-                            isLoading = leaderboardLoading,
+                        LeaderboardPage(
+                            sessions = supabaseSessions,
+                            isLoading = isFetchingSessions,
                             currentUserName = settings.displayName,
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onRefresh = refreshSessions
                         )
                     }
                 }
@@ -153,11 +175,7 @@ class MainActivity : ComponentActivity() {
             putExtra(TimerService.EXTRA_SESSION_NAME, name)
             putExtra(TimerService.EXTRA_PLATFORM, platform.ifEmpty { "multimango" })
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
+        startForegroundService(intent)
     }
 
     private fun sendTimerAction(action: String) {

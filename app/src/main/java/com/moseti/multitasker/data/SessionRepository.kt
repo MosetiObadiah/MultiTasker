@@ -5,9 +5,12 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.moseti.multitasker.sync.SupabaseClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import java.time.LocalDateTime
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
@@ -16,7 +19,10 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
  * Single source of truth for sessions + settings. Activities/Composables/Service all
  * go through this instead of touching Room or DataStore directly.
  */
-class SessionRepository(private val context: Context) {
+class SessionRepository(
+    private val context: Context,
+    private val supabaseClient: SupabaseClient
+) {
 
     private val dao = AppDatabase.getInstance(context).sessionDao()
 
@@ -95,4 +101,52 @@ class SessionRepository(private val context: Context) {
             prefs[Keys.DISPLAY_NAME] = settings.displayName
         }
     }
+
+    suspend fun fetchAllSessionsFromSupabase(): List<SessionDetail> {
+        val dtos = supabaseClient.fetchAllSessions() ?: emptyList()
+        return dtos.map { dto ->
+            SessionDetail(
+                displayName = dto.display_name.ifBlank { "Unknown" },
+                sessionName = dto.name,
+                tasksCompleted = dto.tasks_completed,
+                durationMinutes = dto.duration_minutes.toLong(),
+                startTime = dto.start_time
+            )
+        }
+    }
 }
+@Serializable
+data class SupabaseSession(
+    @SerialName("id")
+    val id: String,
+
+    @SerialName("device_id")
+    val deviceId: String,
+
+    @SerialName("name")
+    val name: String,
+
+    @SerialName("platform")
+    val platform: String,
+
+    @SerialName("duration_minutes")
+    val durationMinutes: Int,
+
+    @SerialName("start_time")
+    val startTime: Long,
+
+    @SerialName("end_time")
+    val endTime: Long?, // Correctly marked as nullable
+
+    @SerialName("status")
+    val status: String,
+
+    @SerialName("tasks_completed")
+    val tasksCompleted: Int,
+
+    @SerialName("updated_at")
+    val updatedAt: Long,
+
+    @SerialName("display_name")
+    val displayName: String? // Correctly marked as nullable
+)

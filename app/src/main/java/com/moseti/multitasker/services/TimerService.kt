@@ -19,6 +19,8 @@ import com.moseti.multitasker.data.Session
 import com.moseti.multitasker.data.SessionRepository
 import com.moseti.multitasker.data.SessionStatus
 import com.moseti.multitasker.data.Settings
+import com.moseti.multitasker.sync.SupabaseClient
+import com.moseti.multitasker.sync.SupabaseConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,9 +65,13 @@ class TimerService : Service() {
     private var isServiceStarted = false
 
     override fun onCreate() {
+        val supabaseClient = SupabaseClient(
+            SupabaseConfig.SUPABASE_URL,
+            SupabaseConfig.SUPABASE_ANON_KEY
+        )
         super.onCreate()
         createNotificationChannel()
-        repository = SessionRepository(this)
+        repository = SessionRepository(this, supabaseClient)
         loadSettings()
     }
 
@@ -331,12 +337,7 @@ class TimerService : Service() {
             if (vibrator == null || !vibrator.hasVibrator()) return
 
             if (checkSelfPermission(Manifest.permission.VIBRATE) == PackageManager.PERMISSION_GRANTED) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 200, 500), -1))
-                } else {
-                    @Suppress("DEPRECATION")
-                    vibrator.vibrate(1000)
-                }
+                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 200, 500), -1))
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -345,16 +346,14 @@ class TimerService : Service() {
 
     private fun createNotificationChannel() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID, "Timer Service", NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "Shows timer progress"
-                    setSound(null, null)
-                }
-                (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                    .createNotificationChannel(channel)
+            val channel = NotificationChannel(
+                CHANNEL_ID, "Timer Service", NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Shows timer progress"
+                setSound(null, null)
             }
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .createNotificationChannel(channel)
         } catch (e: Exception) {
             e.printStackTrace()
         }

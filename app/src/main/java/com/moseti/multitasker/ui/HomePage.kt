@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Leaderboard
@@ -31,7 +32,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,8 +42,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.moseti.multitasker.data.SessionStats
 import com.moseti.multitasker.services.TimerService
@@ -69,9 +72,9 @@ fun HomePage(
     onNavigateToSettings: () -> Unit,
     onNavigateToLeaderboard: () -> Unit
 ) {
-    var yourName by remember { mutableStateOf("") }
+    var yourName by remember { mutableStateOf("Text 2 Image Compare") }
     var platform by remember { mutableStateOf("multimango") }
-    var duration by remember(defaultDuration) { mutableStateOf(defaultDuration) }
+    var duration by remember(defaultDuration) { mutableIntStateOf(defaultDuration) }
     val timerState by TimerService.timerState.collectAsState()
 
     Scaffold(
@@ -119,7 +122,7 @@ fun HomePage(
                     exit = fadeOut() + shrinkVertically()
                 ) {
                     SessionForm(
-                        yourName = yourName,
+                        sessionName = yourName,
                         onNameChange = { yourName = it },
                         platform = platform,
                         onPlatformChange = { platform = it },
@@ -263,7 +266,7 @@ private fun TimerRing(timerState: TimerService.TimerState) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SessionForm(
-    yourName: String,
+    sessionName: String,
     onNameChange: (String) -> Unit,
     platform: String,
     onPlatformChange: (String) -> Unit,
@@ -273,7 +276,7 @@ private fun SessionForm(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         OutlinedTextField(
-            value = yourName,
+            value = sessionName,
             onValueChange = onNameChange,
             label = { Text("Session name") },
             placeholder = { Text("e.g. Client onboarding") },
@@ -292,30 +295,36 @@ private fun SessionForm(
         )
         Spacer(Modifier.height(12.dp))
 
-        Text(
-            text = "Interval length",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            listOf(5, 8, 15, 25).forEach { mins ->
-                FilterChip(
-                    selected = duration == mins,
-                    onClick = { onDurationChange(mins) },
-                    label = { Text("$mins min") },
-                    shape = RoundedCornerShape(10.dp)
-                )
+        var durationText by remember { mutableStateOf(duration.toString()) }
+
+        // Update parent's duration state when text is valid
+        LaunchedEffect(durationText) {
+            val parsed = durationText.toIntOrNull()
+            if (parsed != null && parsed in 1..120) {
+                onDurationChange(parsed)
             }
         }
+
+        OutlinedTextField(
+            value = durationText,
+            onValueChange = { newText ->
+                // Allow only digits, and keep it within reasonable limits
+                if (newText.isEmpty() || newText.all { it.isDigit() }) {
+                    durationText = newText
+                }
+            },
+            label = { Text("Interval (minutes)") },
+            supportingText = { Text("Default from settings: $duration min") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
         Spacer(Modifier.height(20.dp))
 
         Button(
             onClick = onStart,
-            enabled = yourName.isNotBlank(),
+            enabled = sessionName.isNotBlank(),
             modifier = Modifier.fillMaxWidth().height(54.dp),
             shape = RoundedCornerShape(16.dp)
         ) {

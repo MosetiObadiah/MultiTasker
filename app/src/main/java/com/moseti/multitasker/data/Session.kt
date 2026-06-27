@@ -59,6 +59,14 @@ data class SessionStats(
     val weekTasks: Int = 0
 )
 
+data class SessionDetail(
+    val displayName: String,       // who did the session
+    val sessionName: String,       // e.g. "Text 2 Image Compare"
+    val tasksCompleted: Int,       // tasks finished in that session
+    val durationMinutes: Long,     // actual length of the session in minutes
+    val startTime: Long            // epoch millis, for sorting
+)
+
 /** One row in the cross-friend leaderboard — aggregated from Supabase, not local Room. */
 data class LeaderboardEntry(
     val displayName: String,

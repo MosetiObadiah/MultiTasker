@@ -41,7 +41,7 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryPage(
-    sessions: List<Session>,
+    sessions: List<Session>,          // <-- now expects local Room sessions
     syncStatus: SyncStatus,
     onSyncNow: () -> Unit,
     onBack: () -> Unit

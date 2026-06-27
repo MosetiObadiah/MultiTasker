@@ -13,9 +13,9 @@
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
-        android:icon="@drawable/timer_svgrepo_com__1_"
+        android:icon="@drawable/timer_svgrepo_com__2_"
         android:label="@string/app_name"
-        android:roundIcon="@drawable/timer_svgrepo_com__1_"
+        android:roundIcon="@drawable/timer_svgrepo_com__2_"
         android:supportsRtl="true"
         android:theme="@style/Theme.MultiTasker"
         tools:targetApi="34">

@@ -123,6 +123,24 @@ class SupabaseClient(
         }
     }
 
+    // Inside class SupabaseClient
+    suspend fun fetchAllSessions(): List<SupabaseSessionDto>? {
+        return try {
+            val response = client.get("$supabaseUrl/rest/v1/sessions") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+                url {
+                    parameters.append("select", "*")
+                    parameters.append("order", "start_time.desc")
+                }
+            }
+            json.decodeFromString<List<SupabaseSessionDto>>(response.bodyAsText())
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
     fun close() = client.close()
 }
 
