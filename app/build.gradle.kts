@@ -24,11 +24,24 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true       // R8 code shrinking + obfuscation
+            isShrinkResources = true     // strips unused resources (drawables, strings, etc.)
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+    }
+
+    // Optional but recommended: split the APK by CPU architecture so each
+    // download is smaller. Most phones today are arm64-v8a.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
+            isUniversalApk = true // also produces one APK that works on all archs,
+            // safest single file to hand to friends with unknown devices
         }
     }
     compileOptions {
@@ -42,6 +55,7 @@ android {
 
 val ktor_version: String by project
 val room_version = "2.8.4"
+val supabase_version="3.6.0"
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
@@ -68,9 +82,21 @@ dependencies {
 
     implementation("io.ktor:ktor-client-core:${ktor_version}")
     implementation("io.ktor:ktor-client-cio:${ktor_version}")
+    implementation("io.ktor:ktor-client-content-negotiation:${ktor_version}")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:${ktor_version}")
 
     implementation("androidx.room:room-runtime:${room_version}")
     ksp("androidx.room:room-compiler:$room_version")
     implementation("androidx.room:room-ktx:${room_version}")
     implementation("androidx.room:room-paging:${room_version}")
+
+    // Preferences DataStore (SharedPreferences like APIs)
+    implementation("androidx.datastore:datastore-preferences:1.2.1")
+
+    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+
+    implementation(platform("io.github.jan-tennert.supabase:bom:$supabase_version"))
+    implementation("io.github.jan-tennert.supabase:postgrest-kt")
+
+
 }

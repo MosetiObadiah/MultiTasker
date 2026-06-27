@@ -1,5 +1,6 @@
 package com.moseti.multitasker.services
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,8 +15,10 @@ import android.os.IBinder
 import android.os.VibrationEffect
 import androidx.core.app.NotificationCompat
 import com.moseti.multitasker.R
+import com.moseti.multitasker.data.Session
+import com.moseti.multitasker.data.SessionRepository
+import com.moseti.multitasker.data.SessionStatus
 import com.moseti.multitasker.data.Settings
-import com.moseti.multitasker.data.StorageHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,6 +29,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 class TimerService : Service() {
+
     companion object {
         const val CHANNEL_ID = "timer_channel"
         const val NOTIFICATION_ID = 1
@@ -33,8 +37,9 @@ class TimerService : Service() {
         const val ACTION_PAUSE = "PAUSE_TIMER"
         const val ACTION_RESUME = "RESUME_TIMER"
         const val ACTION_STOP = "STOP_TIMER"
-        const val ACTION_TASK_COMPLETE = "TASK_COMPLETE"
         const val EXTRA_DURATION = "EXTRA_DURATION"
+        const val EXTRA_SESSION_NAME = "SESSION_NAME"
+        const val EXTRA_PLATFORM = "PLATFORM"
 
         private val _timerState = MutableStateFlow(TimerState())
         val timerState: StateFlow<TimerState> = _timerState
@@ -48,40 +53,28 @@ class TimerService : Service() {
         val tasksCompleted: Int = 0,
         val sessionId: String = "",
         val sessionName: String = "",
-        val platform: String = "multimango" // Default platform
+        val platform: String = "multimango"
     )
 
     private var countDownTimer: CountDownTimer? = null
-    private var currentSessionId: String = ""
-    private var currentSessionName: String = ""
-    private var currentPlatform: String = "multimango"
     private var settings = Settings()
-    private lateinit var storageHelper: StorageHelper
+    private lateinit var repository: SessionRepository
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var isServiceStarted = false
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-
-        // Initialize storage helper - this is safe to do here
-        try {
-            storageHelper = StorageHelper(this)
-            loadSettings()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            // If storage fails, use default settings
-            settings = Settings()
-        }
+        repository = SessionRepository(this)
+        loadSettings()
     }
 
     private fun loadSettings() {
         serviceScope.launch {
             try {
-                settings = storageHelper.getSettings()
+                settings = repository.getSettings()
             } catch (e: Exception) {
                 e.printStackTrace()
-                // Keep default settings
             }
         }
     }
@@ -91,92 +84,112 @@ class TimerService : Service() {
             when (intent?.action) {
                 ACTION_START -> {
                     val duration = intent.getLongExtra(EXTRA_DURATION, 8 * 60 * 1000)
-                    currentSessionName = intent.getStringExtra("SESSION_NAME") ?: "Unnamed Session"
-                    currentPlatform = intent.getStringExtra("PLATFORM") ?: "multimango"
-                    startTimer(duration)
+                    val name = intent.getStringExtra(EXTRA_SESSION_NAME) ?: "Unnamed Session"
+                    val platform = intent.getStringExtra(EXTRA_PLATFORM) ?: "multimango"
+                    beginNewSession(name, platform, duration)
                 }
                 ACTION_PAUSE -> pauseTimer()
                 ACTION_RESUME -> resumeTimer()
                 ACTION_STOP -> stopTimer()
-                ACTION_TASK_COMPLETE -> completeTask()
                 else -> {
-                    // If no action, just start the service with default
                     if (!isServiceStarted) {
-                        startTimer(8 * 60 * 1000)
+                        beginNewSession("Unnamed Session", "multimango", 8 * 60 * 1000)
                     }
                 }
             }
         } catch (e: Exception) {
             e.printStackTrace()
-            // If something goes wrong, stop the service gracefully
             stopSelf()
         }
         return START_STICKY
     }
 
-    private fun startTimer(duration: Long) {
-        try {
-            currentSessionId = java.util.UUID.randomUUID().toString()
-            _timerState.value = TimerState(
-                isRunning = true,
-                isPaused = false,
-                timeRemaining = duration,
-                totalDuration = duration,
-                tasksCompleted = 0,
-                sessionId = currentSessionId,
-                sessionName = currentSessionName,
-                platform = currentPlatform
+    /**
+     * Starts a brand new session: new id, task count reset to 0, persisted as ACTIVE.
+     * This is ONLY called from a user action (Start Session button) — never from the
+     * countdown's onFinish, which is the bug that was wiping tasksCompleted before.
+     */
+    private fun beginNewSession(name: String, platform: String, duration: Long) {
+        val sessionId = java.util.UUID.randomUUID().toString()
+
+        _timerState.value = TimerState(
+            isRunning = true,
+            isPaused = false,
+            timeRemaining = duration,
+            totalDuration = duration,
+            tasksCompleted = 0,
+            sessionId = sessionId,
+            sessionName = name,
+            platform = platform
+        )
+
+        serviceScope.launch {
+            repository.saveSession(
+                Session(
+                    id = sessionId,
+                    name = name,
+                    platform = platform,
+                    durationMinutes = (duration / 60000).toInt(),
+                    startTime = System.currentTimeMillis(),
+                    status = SessionStatus.ACTIVE,
+                    tasksCompleted = 0
+                )
             )
+        }
 
-            val notification = createNotification(duration / 1000)
+        startForegroundNotification(duration)
+        isServiceStarted = true
+        runCountdown(duration)
+    }
 
-            // Start foreground service with proper handling
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // Android 14+
-                try {
-                    startForeground(NOTIFICATION_ID, notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                } catch (e: Exception) {
-                    // If startForeground fails, try without type
-                    startForeground(NOTIFICATION_ID, notification)
-                }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // Android 10-13
-                startForeground(NOTIFICATION_ID, notification)
-            } else {
-                // Android 9 and below
-                startForeground(NOTIFICATION_ID, notification)
+    /**
+     * Advances to the NEXT interval within the SAME session — this is what onFinish
+     * should call, since it must preserve sessionId/name/platform/tasksCompleted
+     * (which was already incremented by completeTask() just before this runs).
+     */
+    private fun restartIntervalForSameSession() {
+        val state = _timerState.value
+        _timerState.value = state.copy(
+            isRunning = true,
+            isPaused = false,
+            timeRemaining = state.totalDuration
+        )
+        updateNotification(state.totalDuration / 1000)
+        runCountdown(state.totalDuration)
+    }
+
+    private fun runCountdown(duration: Long) {
+        countDownTimer?.cancel()
+        countDownTimer = object : CountDownTimer(duration, 1000) {
+            override fun onTick(millisUntilFinished: Long) {
+                _timerState.value = _timerState.value.copy(timeRemaining = millisUntilFinished)
+                updateNotification(millisUntilFinished / 1000)
             }
 
-            isServiceStarted = true
+            override fun onFinish() {
+                completeTask()
+                restartIntervalForSameSession()
+            }
+        }.start()
+    }
 
-            countDownTimer = object : CountDownTimer(duration, 1000) {
-                override fun onTick(millisUntilFinished: Long) {
-                    _timerState.value = _timerState.value.copy(
-                        timeRemaining = millisUntilFinished
-                    )
-                    updateNotification(millisUntilFinished / 1000)
-                }
-
-                override fun onFinish() {
-                    completeTask()
-                    // Auto-restart timer for next task
-                    startTimer(duration)
-                }
-            }.start()
+    private fun startForegroundNotification(duration: Long) {
+        val notification = createNotification(duration / 1000)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
         } catch (e: Exception) {
-            e.printStackTrace()
-            stopSelf()
+            startForeground(NOTIFICATION_ID, notification)
         }
     }
 
     private fun pauseTimer() {
         try {
             countDownTimer?.cancel()
-            _timerState.value = _timerState.value.copy(
-                isRunning = false,
-                isPaused = true
-            )
+            _timerState.value = _timerState.value.copy(isRunning = false, isPaused = true)
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -186,24 +199,20 @@ class TimerService : Service() {
         try {
             val state = _timerState.value
             if (state.timeRemaining <= 0) {
-                // If time is 0, restart
-                startTimer(state.totalDuration)
+                restartIntervalForSameSession()
                 return
             }
-
+            _timerState.value = state.copy(isRunning = true, isPaused = false)
+            countDownTimer?.cancel()
             countDownTimer = object : CountDownTimer(state.timeRemaining, 1000) {
                 override fun onTick(millisUntilFinished: Long) {
-                    _timerState.value = _timerState.value.copy(
-                        timeRemaining = millisUntilFinished,
-                        isRunning = true,
-                        isPaused = false
-                    )
+                    _timerState.value = _timerState.value.copy(timeRemaining = millisUntilFinished)
                     updateNotification(millisUntilFinished / 1000)
                 }
 
                 override fun onFinish() {
                     completeTask()
-                    startTimer(state.totalDuration)
+                    restartIntervalForSameSession()
                 }
             }.start()
         } catch (e: Exception) {
@@ -213,7 +222,31 @@ class TimerService : Service() {
 
     private fun stopTimer() {
         try {
+            val state = _timerState.value
             countDownTimer?.cancel()
+
+            // Persist final state as COMPLETED so it shows correctly in History.
+            if (state.sessionId.isNotEmpty()) {
+                serviceScope.launch {
+                    val existing = com.moseti.multitasker.data.AppDatabase
+                        .getInstance(applicationContext).sessionDao().getSessionById(state.sessionId)
+                    existing?.let {
+                        repository.updateSession(
+                            it.copy(
+                                endTime = System.currentTimeMillis(),
+                                status = SessionStatus.COMPLETED,
+                                tasksCompleted = state.tasksCompleted,
+                                synced = false,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        if (settings.autoUploadToSupabase) {
+                            com.moseti.multitasker.sync.SyncManager(applicationContext).syncNow()
+                        }
+                    }
+                }
+            }
+
             _timerState.value = TimerState()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -229,14 +262,26 @@ class TimerService : Service() {
         }
     }
 
+    /** Increments the in-memory task count AND persists it to Room immediately. */
     private fun completeTask() {
         try {
             val state = _timerState.value
-            _timerState.value = state.copy(
-                tasksCompleted = state.tasksCompleted + 1
-            )
+            val newCount = state.tasksCompleted + 1
+            _timerState.value = state.copy(tasksCompleted = newCount)
 
-            // Play notification based on settings
+            serviceScope.launch {
+                val dao = com.moseti.multitasker.data.AppDatabase.getInstance(applicationContext).sessionDao()
+                dao.getSessionById(state.sessionId)?.let { existing ->
+                    dao.update(
+                        existing.copy(
+                            tasksCompleted = newCount,
+                            synced = false,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+
             playNotification()
         } catch (e: Exception) {
             e.printStackTrace()
@@ -245,15 +290,8 @@ class TimerService : Service() {
 
     private fun playNotification() {
         try {
-            // Play sound if enabled
-            if (settings.soundEnabled) {
-                playSound()
-            }
-
-            // Vibrate if enabled
-            if (settings.vibrationEnabled) {
-                vibrateDevice()
-            }
+            if (settings.soundEnabled) playSound()
+            if (settings.vibrationEnabled) vibrateDevice()
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -262,13 +300,9 @@ class TimerService : Service() {
     private fun playSound() {
         try {
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-            // Create a separate channel for task completion sounds
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
-                    "$CHANNEL_ID.task",
-                    "Task Notifications",
-                    NotificationManager.IMPORTANCE_HIGH
+                    "$CHANNEL_ID.task", "Task Notifications", NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     description = "Task completion notifications"
                     enableVibration(false)
@@ -294,14 +328,11 @@ class TimerService : Service() {
     private fun vibrateDevice() {
         try {
             val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
-            if (vibrator == null || !vibrator.hasVibrator()) {
-                return
-            }
+            if (vibrator == null || !vibrator.hasVibrator()) return
 
-            if (checkSelfPermission(android.Manifest.permission.VIBRATE) == PackageManager.PERMISSION_GRANTED) {
+            if (checkSelfPermission(Manifest.permission.VIBRATE) == PackageManager.PERMISSION_GRANTED) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    val pattern = longArrayOf(0, 500, 200, 500)
-                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                    vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 200, 500), -1))
                 } else {
                     @Suppress("DEPRECATION")
                     vibrator.vibrate(1000)
@@ -316,15 +347,13 @@ class TimerService : Service() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "Timer Service",
-                    NotificationManager.IMPORTANCE_LOW
+                    CHANNEL_ID, "Timer Service", NotificationManager.IMPORTANCE_LOW
                 ).apply {
                     description = "Shows timer progress"
                     setSound(null, null)
                 }
-                val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                notificationManager.createNotificationChannel(channel)
+                (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                    .createNotificationChannel(channel)
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -338,7 +367,7 @@ class TimerService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Session: ${_timerState.value.sessionName}")
-            .setContentText("$timeString remaining • Platform: ${_timerState.value.platform}")
+            .setContentText("$timeString remaining • Platform: ${_timerState.value.platform} • Tasks: ${_timerState.value.tasksCompleted}")
             .setSmallIcon(R.drawable.ic_timer)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
@@ -348,8 +377,8 @@ class TimerService : Service() {
     private fun updateNotification(seconds: Long) {
         try {
             val notification = createNotification(seconds)
-            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            notificationManager.notify(NOTIFICATION_ID, notification)
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .notify(NOTIFICATION_ID, notification)
         } catch (e: Exception) {
             e.printStackTrace()
         }

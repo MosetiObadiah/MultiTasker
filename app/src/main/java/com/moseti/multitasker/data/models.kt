@@ -1,19 +1,31 @@
 package com.moseti.multitasker.data
 
+import androidx.room.Entity
+import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 import java.time.LocalDateTime
 import java.time.ZoneId
 
+/**
+ * Room entity for a work session.
+ *
+ * `synced` tracks whether this row has been pushed to Supabase yet — this is what makes
+ * cloud sync resumable/idempotent instead of re-uploading everything every time.
+ */
+@Entity(tableName = "sessions")
 @Serializable
 data class Session(
+    @PrimaryKey
     val id: String = java.util.UUID.randomUUID().toString(),
     val name: String,
-    val platform: String = "MultiMango",
+    val platform: String = "multimango",
     val durationMinutes: Int = 8,
     val startTime: Long = System.currentTimeMillis(),
     val endTime: Long? = null,
     val status: SessionStatus = SessionStatus.ACTIVE,
-    val tasksCompleted: Int = 0
+    val tasksCompleted: Int = 0,
+    val synced: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
 ) {
     fun getTotalTime(): Long = endTime?.let { it - startTime } ?: 0L
 
@@ -29,34 +41,19 @@ enum class SessionStatus {
 }
 
 @Serializable
-data class SessionStats(
-    val totalSessions: Int = 0,
-    val totalTasks: Int = 0,
-    val totalTimeMinutes: Long = 0,
-    val dailyStats: Map<String, DailyStats> = emptyMap(),
-    val weeklyStats: Map<String, WeeklyStats> = emptyMap()
-)
-
-@Serializable
-data class DailyStats(
-    val date: String,
-    val sessions: Int = 0,
-    val tasks: Int = 0,
-    val totalMinutes: Long = 0
-)
-
-@Serializable
-data class WeeklyStats(
-    val weekStart: String,
-    val sessions: Int = 0,
-    val tasks: Int = 0,
-    val totalMinutes: Long = 0
-)
-
-@Serializable
 data class Settings(
     val defaultDurationMinutes: Int = 8,
     val soundEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
     val autoUploadToSupabase: Boolean = false
+)
+
+data class SessionStats(
+    val totalSessions: Int = 0,
+    val totalTasks: Int = 0,
+    val totalTimeMinutes: Long = 0,
+    val todaySessions: Int = 0,
+    val todayTasks: Int = 0,
+    val weekSessions: Int = 0,
+    val weekTasks: Int = 0
 )
