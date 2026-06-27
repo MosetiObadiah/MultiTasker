@@ -37,6 +37,9 @@ object History
 @Serializable
 object SettingsScreen
 
+@Serializable
+object Leaderboard
+
 class MainActivity : ComponentActivity() {
 
     private lateinit var repository: SessionRepository
@@ -48,6 +51,7 @@ class MainActivity : ComponentActivity() {
 
         repository = SessionRepository(this)
         syncManager = SyncManager(this)
+        com.moseti.multitasker.sync.SyncWorker.schedule(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -64,11 +68,26 @@ class MainActivity : ComponentActivity() {
                 val settings by repository.settingsFlow.collectAsStateWithLifecycle(initialValue = Settings())
                 val syncStatus by syncManager.status.collectAsStateWithLifecycle()
                 var stats by remember { mutableStateOf(SessionStats()) }
+                var leaderboardEntries by remember { mutableStateOf<List<com.moseti.multitasker.data.LeaderboardEntry>>(emptyList()) }
+                var leaderboardLoading by remember { mutableStateOf(false) }
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
 
                 // Recompute stats whenever the session list changes.
                 androidx.compose.runtime.LaunchedEffect(sessions) {
                     stats = repository.getStats()
+                }
+
+                // One-time name prompt: settings start as Settings() (blank name) until
+                // DataStore loads, so gate on having actually loaded settings at least once.
+                var settingsLoaded by remember { mutableStateOf(false) }
+                androidx.compose.runtime.LaunchedEffect(settings) { settingsLoaded = true }
+
+                if (settingsLoaded && settings.displayName.isBlank()) {
+                    com.moseti.multitasker.ui.NamePromptDialog(
+                        onConfirm = { name ->
+                            scope.launch { repository.saveSettings(settings.copy(displayName = name)) }
+                        }
+                    )
                 }
 
                 NavHost(navController = navController, startDestination = Home) {
@@ -83,7 +102,15 @@ class MainActivity : ComponentActivity() {
                             onResume = { sendTimerAction(TimerService.ACTION_RESUME) },
                             onStop = { sendTimerAction(TimerService.ACTION_STOP) },
                             onNavigateToHistory = { navController.navigate(History) },
-                            onNavigateToSettings = { navController.navigate(SettingsScreen) }
+                            onNavigateToSettings = { navController.navigate(SettingsScreen) },
+                            onNavigateToLeaderboard = {
+                                navController.navigate(Leaderboard)
+                                leaderboardLoading = true
+                                scope.launch {
+                                    leaderboardEntries = syncManager.fetchLeaderboard() ?: emptyList()
+                                    leaderboardLoading = false
+                                }
+                            }
                         )
                     }
                     composable<History> {
@@ -91,7 +118,7 @@ class MainActivity : ComponentActivity() {
                             sessions = sessions,
                             syncStatus = syncStatus,
                             onSyncNow = {
-                                scope.launch { syncManager.syncNow() }
+                                syncManager.launchSync()
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -103,6 +130,14 @@ class MainActivity : ComponentActivity() {
                                 scope.launch { repository.saveSettings(newSettings) }
                                 navController.popBackStack()
                             },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable<Leaderboard> {
+                        com.moseti.multitasker.ui.LeaderboardPage(
+                            entries = leaderboardEntries,
+                            isLoading = leaderboardLoading,
+                            currentUserName = settings.displayName,
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -118,7 +153,11 @@ class MainActivity : ComponentActivity() {
             putExtra(TimerService.EXTRA_SESSION_NAME, name)
             putExtra(TimerService.EXTRA_PLATFORM, platform.ifEmpty { "multimango" })
         }
-        startForegroundService(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
     }
 
     private fun sendTimerAction(action: String) {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -65,7 +66,8 @@ fun HomePage(
     onResume: () -> Unit,
     onStop: () -> Unit,
     onNavigateToHistory: () -> Unit,
-    onNavigateToSettings: () -> Unit
+    onNavigateToSettings: () -> Unit,
+    onNavigateToLeaderboard: () -> Unit
 ) {
     var yourName by remember { mutableStateOf("") }
     var platform by remember { mutableStateOf("multimango") }
@@ -76,9 +78,12 @@ fun HomePage(
         topBar = {
             TopAppBar(
                 title = {
-                    Text("Focus Timer", fontWeight = FontWeight.SemiBold)
+                    Text("Timer", fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
+                    IconButton(onClick = onNavigateToLeaderboard) {
+                        Icon(Icons.Filled.Leaderboard, contentDescription = "Leaderboard")
+                    }
                     IconButton(onClick = onNavigateToHistory) {
                         Icon(Icons.Filled.History, contentDescription = "History")
                     }
@@ -235,7 +240,7 @@ private fun TimerRing(timerState: TimerService.TimerState) {
                 Text(
                     text = when {
                         timerState.isPaused -> "Paused"
-                        timerState.isRunning -> "Focusing"
+                        timerState.isRunning -> "Tasking"
                         else -> "Ready"
                     },
                     style = MaterialTheme.typography.labelSmall,
@@ -270,7 +275,7 @@ private fun SessionForm(
         OutlinedTextField(
             value = yourName,
             onValueChange = onNameChange,
-            label = { Text("Your name") },
+            label = { Text("Session name") },
             placeholder = { Text("e.g. Client onboarding") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -297,7 +302,7 @@ private fun SessionForm(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            listOf(1, 8, 13, 20).forEach { mins ->
+            listOf(5, 8, 15, 25).forEach { mins ->
                 FilterChip(
                     selected = duration == mins,
                     onClick = { onDurationChange(mins) },

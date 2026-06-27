@@ -66,6 +66,18 @@ fun SettingsPage(
                 .padding(paddingValues)
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
+            SectionLabel("Your name")
+            OutlinedTextField(
+                value = settings.displayName,
+                onValueChange = { settings = settings.copy(displayName = it) },
+                label = { Text("Display name") },
+                placeholder = { Text("Shown on the leaderboard") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(20.dp))
             SectionLabel("Timer")
             OutlinedTextField(
                 value = durationText,

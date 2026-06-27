@@ -40,18 +40,25 @@ class SupabaseClient(
      * re-syncing the same session id (e.g. after a task count changes) updates the row
      * instead of erroring on a primary-key conflict.
      */
-    suspend fun upsertSession(session: Session, deviceId: String): Boolean {
+    suspend fun upsertSession(session: Session, deviceId: String, displayName: String): Boolean {
         return try {
             val response = client.post("$supabaseUrl/rest/v1/sessions") {
                 header("apikey", supabaseKey)
                 header("Authorization", "Bearer $supabaseKey")
                 header("Prefer", "resolution=merge-duplicates,return=minimal")
                 contentType(ContentType.Application.Json)
-                setBody(SupabaseSessionDto.fromSession(session, deviceId))
+                setBody(SupabaseSessionDto.fromSession(session, deviceId, displayName))
             }
-            response.status.value in 200..299
+            val ok = response.status.value in 200..299
+            if (!ok) {
+                android.util.Log.e(
+                    "SupabaseClient",
+                    "upsertSession failed: status=${response.status} body=${response.bodyAsText()}"
+                )
+            }
+            ok
         } catch (e: Exception) {
-            e.printStackTrace()
+            android.util.Log.e("SupabaseClient", "upsertSession threw", e)
             false
         }
     }
@@ -74,13 +81,64 @@ class SupabaseClient(
         }
     }
 
+    /**
+     * Pulls every COMPLETED session across ALL devices (not just this one) and
+     * aggregates by display_name client-side. Fine at friends-group scale; if this
+     * ever needs to handle hundreds of users, move the aggregation into a Postgres
+     * view/RPC instead of pulling every row.
+     */
+    suspend fun fetchLeaderboard(weekStartMillis: Long): List<com.moseti.multitasker.data.LeaderboardEntry>? {
+        return try {
+            val response = client.get("$supabaseUrl/rest/v1/sessions") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+                url {
+                    parameters.append("status", "eq.COMPLETED")
+                    parameters.append(
+                        "select",
+                        "display_name,tasks_completed,duration_minutes,start_time"
+                    )
+                }
+            }
+            val rows = json.decodeFromString<List<LeaderboardRowDto>>(response.bodyAsText())
+
+            rows
+                .filter { it.display_name.isNotBlank() }
+                .groupBy { it.display_name }
+                .map { (name, sessions) ->
+                    com.moseti.multitasker.data.LeaderboardEntry(
+                        displayName = name,
+                        totalTasks = sessions.sumOf { it.tasks_completed },
+                        totalSessions = sessions.size,
+                        totalMinutes = sessions.sumOf { it.duration_minutes.toLong() },
+                        weekTasks = sessions
+                            .filter { it.start_time >= weekStartMillis }
+                            .sumOf { it.tasks_completed }
+                    )
+                }
+                .sortedByDescending { it.totalTasks }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
     fun close() = client.close()
 }
+
+@kotlinx.serialization.Serializable
+data class LeaderboardRowDto(
+    val display_name: String = "",
+    val tasks_completed: Int = 0,
+    val duration_minutes: Int = 0,
+    val start_time: Long = 0
+)
 
 @kotlinx.serialization.Serializable
 data class SupabaseSessionDto(
     val id: String,
     val device_id: String,
+    val display_name: String = "",
     val name: String,
     val platform: String,
     val duration_minutes: Int,
@@ -104,9 +162,10 @@ data class SupabaseSessionDto(
     )
 
     companion object {
-        fun fromSession(session: Session, deviceId: String) = SupabaseSessionDto(
+        fun fromSession(session: Session, deviceId: String, displayName: String) = SupabaseSessionDto(
             id = session.id,
             device_id = deviceId,
+            display_name = displayName,
             name = session.name,
             platform = session.platform,
             duration_minutes = session.durationMinutes,

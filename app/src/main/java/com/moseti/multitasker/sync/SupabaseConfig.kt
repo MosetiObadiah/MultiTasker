@@ -1,6 +1,7 @@
 package com.moseti.multitasker.sync
 
 import android.content.Context
+import androidx.core.content.edit
 
 /**
  * Holds Supabase config (URL + anon key) and a stable device id used to scope
@@ -24,7 +25,7 @@ object SupabaseConfig {
         var id = prefs.getString(KEY_DEVICE_ID, null)
         if (id == null) {
             id = java.util.UUID.randomUUID().toString()
-            prefs.edit().putString(KEY_DEVICE_ID, id).apply()
+            prefs.edit { putString(KEY_DEVICE_ID, id) }
         }
         return id
     }

@@ -45,7 +45,8 @@ data class Settings(
     val defaultDurationMinutes: Int = 8,
     val soundEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
-    val autoUploadToSupabase: Boolean = false
+    val autoUploadToSupabase: Boolean = true,
+    val displayName: String = ""
 )
 
 data class SessionStats(
@@ -56,4 +57,13 @@ data class SessionStats(
     val todayTasks: Int = 0,
     val weekSessions: Int = 0,
     val weekTasks: Int = 0
+)
+
+/** One row in the cross-friend leaderboard — aggregated from Supabase, not local Room. */
+data class LeaderboardEntry(
+    val displayName: String,
+    val totalTasks: Int,
+    val totalSessions: Int,
+    val totalMinutes: Long,
+    val weekTasks: Int
 )

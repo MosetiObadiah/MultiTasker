@@ -64,11 +64,14 @@ class SessionRepository(private val context: Context) {
         )
     }
 
+    // ---- Settings (DataStore replaces the old settings.json) ----
+
     private object Keys {
         val DURATION = intPreferencesKey("default_duration_minutes")
         val SOUND = booleanPreferencesKey("sound_enabled")
         val VIBRATION = booleanPreferencesKey("vibration_enabled")
         val AUTO_UPLOAD = booleanPreferencesKey("auto_upload_to_supabase")
+        val DISPLAY_NAME = androidx.datastore.preferences.core.stringPreferencesKey("display_name")
     }
 
     val settingsFlow: Flow<Settings> = context.dataStore.data.map { prefs ->
@@ -76,7 +79,8 @@ class SessionRepository(private val context: Context) {
             defaultDurationMinutes = prefs[Keys.DURATION] ?: 8,
             soundEnabled = prefs[Keys.SOUND] ?: true,
             vibrationEnabled = prefs[Keys.VIBRATION] ?: true,
-            autoUploadToSupabase = prefs[Keys.AUTO_UPLOAD] ?: false
+            autoUploadToSupabase = prefs[Keys.AUTO_UPLOAD] ?: true,
+            displayName = prefs[Keys.DISPLAY_NAME] ?: ""
         )
     }
 
@@ -88,6 +92,7 @@ class SessionRepository(private val context: Context) {
             prefs[Keys.SOUND] = settings.soundEnabled
             prefs[Keys.VIBRATION] = settings.vibrationEnabled
             prefs[Keys.AUTO_UPLOAD] = settings.autoUploadToSupabase
+            prefs[Keys.DISPLAY_NAME] = settings.displayName
         }
     }
 }

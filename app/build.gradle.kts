@@ -56,6 +56,7 @@ android {
 val ktor_version: String by project
 val room_version = "2.8.4"
 val supabase_version="3.6.0"
+val work_version = "2.11.2"
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
@@ -98,5 +99,5 @@ dependencies {
     implementation(platform("io.github.jan-tennert.supabase:bom:$supabase_version"))
     implementation("io.github.jan-tennert.supabase:postgrest-kt")
 
-
+    implementation("androidx.work:work-runtime-ktx:${work_version}")
 }
