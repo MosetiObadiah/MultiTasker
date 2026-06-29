@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.moseti.multitasker.sync.SupabaseClient
 import kotlinx.coroutines.flow.Flow
@@ -77,20 +78,23 @@ class SessionRepository(
         val SOUND = booleanPreferencesKey("sound_enabled")
         val VIBRATION = booleanPreferencesKey("vibration_enabled")
         val AUTO_UPLOAD = booleanPreferencesKey("auto_upload_to_supabase")
-        val DISPLAY_NAME = androidx.datastore.preferences.core.stringPreferencesKey("display_name")
+        val DISPLAY_NAME = stringPreferencesKey("display_name")
+
+        val TASK_NAMES = stringPreferencesKey("task_names")
     }
 
     val settingsFlow: Flow<Settings> = context.dataStore.data.map { prefs ->
+        val raw = prefs[Keys.TASK_NAMES] ?: ""
+        val taskNames = if (raw.isBlank()) emptyList() else raw.split(",").map { it.trim().uppercase() }
         Settings(
             defaultDurationMinutes = prefs[Keys.DURATION] ?: 8,
             soundEnabled = prefs[Keys.SOUND] ?: true,
             vibrationEnabled = prefs[Keys.VIBRATION] ?: true,
             autoUploadToSupabase = prefs[Keys.AUTO_UPLOAD] ?: true,
-            displayName = prefs[Keys.DISPLAY_NAME] ?: ""
+            displayName = prefs[Keys.DISPLAY_NAME] ?: "",
+            taskNames = taskNames
         )
     }
-
-    suspend fun getSettings(): Settings = settingsFlow.first()
 
     suspend fun saveSettings(settings: Settings) {
         context.dataStore.edit { prefs ->
@@ -99,8 +103,11 @@ class SessionRepository(
             prefs[Keys.VIBRATION] = settings.vibrationEnabled
             prefs[Keys.AUTO_UPLOAD] = settings.autoUploadToSupabase
             prefs[Keys.DISPLAY_NAME] = settings.displayName
+            prefs[Keys.TASK_NAMES] = settings.taskNames.joinToString(",") { it.uppercase() }
         }
     }
+
+    suspend fun getSettings(): Settings = settingsFlow.first()
 
     suspend fun fetchAllSessionsFromSupabase(): List<SessionDetail> {
         val dtos = supabaseClient.fetchAllSessions() ?: emptyList()
@@ -113,6 +120,18 @@ class SessionRepository(
                 startTime = dto.start_time
             )
         }
+    }
+
+    suspend fun fetchGlobalTaskNames(): List<String> {
+        return supabaseClient.fetchAllTaskNames() ?: emptyList()
+    }
+
+    suspend fun addGlobalTaskName(name: String): Boolean {
+        return supabaseClient.addTaskName(name)
+    }
+
+    suspend fun removeGlobalTaskName(name: String): Boolean {
+        return supabaseClient.removeTaskName(name)
     }
 }
 @Serializable

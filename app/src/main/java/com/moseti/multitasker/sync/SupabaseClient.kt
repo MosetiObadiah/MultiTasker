@@ -5,6 +5,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -140,6 +141,57 @@ class SupabaseClient(
             null
         }
     }
+
+    suspend fun fetchAllTaskNames(): List<String>? {
+        return try {
+            val response = client.get("$supabaseUrl/rest/v1/task_names") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+                url {
+                    parameters.append("select", "name")
+                    parameters.append("order", "name.asc")
+                }
+            }
+            val names = json.decodeFromString<List<TaskNameDto>>(response.bodyAsText())
+            names.map { it.name }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    suspend fun addTaskName(name: String): Boolean {
+        return try {
+            val response = client.post("$supabaseUrl/rest/v1/task_names") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+                header("Prefer", "resolution=ignore-duplicates,return=minimal")
+                contentType(ContentType.Application.Json)
+                setBody(TaskNameDto(name = name))
+            }
+            response.status.value in 200..299
+        } catch (e: Exception) {
+            e.printStackTrace()
+            false
+        }
+    }
+
+    suspend fun removeTaskName(name: String): Boolean {
+        return try {
+            val response = client.delete("$supabaseUrl/rest/v1/task_names?name=eq.$name") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+            }
+            response.status.value in 200..299
+        } catch (e: Exception) {
+            e.printStackTrace()
+            false
+        }
+    }
+
+    // DTO for task names
+    @kotlinx.serialization.Serializable
+    data class TaskNameDto(val name: String)
 
     fun close() = client.close()
 }

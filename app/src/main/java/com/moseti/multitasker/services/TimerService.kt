@@ -13,14 +13,18 @@ import android.os.Build
 import android.os.CountDownTimer
 import android.os.IBinder
 import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import com.moseti.multitasker.R
+import com.moseti.multitasker.data.AppDatabase
 import com.moseti.multitasker.data.Session
 import com.moseti.multitasker.data.SessionRepository
 import com.moseti.multitasker.data.SessionStatus
 import com.moseti.multitasker.data.Settings
 import com.moseti.multitasker.sync.SupabaseClient
 import com.moseti.multitasker.sync.SupabaseConfig
+import com.moseti.multitasker.sync.SyncManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -231,11 +235,14 @@ class TimerService : Service() {
             val state = _timerState.value
             countDownTimer?.cancel()
 
-            // Persist final state as COMPLETED so it shows correctly in History.
             if (state.sessionId.isNotEmpty()) {
                 serviceScope.launch {
-                    val existing = com.moseti.multitasker.data.AppDatabase
-                        .getInstance(applicationContext).sessionDao().getSessionById(state.sessionId)
+                    // 1. Read the very latest settings (in case loadSettings() hasn't run yet)
+                    val currentSettings = repository.getSettings()
+
+                    // 2. Persist final state as COMPLETED
+                    val dao = AppDatabase.getInstance(applicationContext).sessionDao()
+                    val existing = dao.getSessionById(state.sessionId)
                     existing?.let {
                         repository.updateSession(
                             it.copy(
@@ -246,20 +253,17 @@ class TimerService : Service() {
                                 updatedAt = System.currentTimeMillis()
                             )
                         )
-                        if (settings.autoUploadToSupabase) {
-                            com.moseti.multitasker.sync.SyncManager(applicationContext).syncNow()
+
+                        // 3. Sync immediately if auto-upload is on
+                        if (currentSettings.autoUploadToSupabase) {
+                            SyncManager(applicationContext).syncNow()
                         }
                     }
                 }
             }
 
             _timerState.value = TimerState()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
-            }
+            stopForeground(STOP_FOREGROUND_REMOVE)   // works API 24+
             isServiceStarted = false
             stopSelf()
         } catch (e: Exception) {
@@ -333,11 +337,16 @@ class TimerService : Service() {
 
     private fun vibrateDevice() {
         try {
-            val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
-            if (vibrator == null || !vibrator.hasVibrator()) return
+            if (checkSelfPermission(Manifest.permission.VIBRATE) != PackageManager.PERMISSION_GRANTED) return
 
-            if (checkSelfPermission(Manifest.permission.VIBRATE) == PackageManager.PERMISSION_GRANTED) {
-                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 200, 500), -1))
+            val effect = VibrationEffect.createWaveform(longArrayOf(0, 500, 200, 500), -1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vibratorManager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vibratorManager?.defaultVibrator?.vibrate(effect)
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                vibrator?.vibrate(effect)
             }
         } catch (e: Exception) {
             e.printStackTrace()

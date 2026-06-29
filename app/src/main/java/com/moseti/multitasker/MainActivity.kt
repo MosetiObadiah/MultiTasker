@@ -133,7 +133,8 @@ class MainActivity : ComponentActivity() {
                             onStop = { sendTimerAction(TimerService.ACTION_STOP) },
                             onNavigateToHistory = { navController.navigate(History) },
                             onNavigateToSettings = { navController.navigate(SettingsScreen) },
-                            onNavigateToLeaderboard = { navController.navigate(Leaderboard) }
+                            onNavigateToLeaderboard = { navController.navigate(Leaderboard) },
+                            taskNames = settings.taskNames
                         )
                     }
                     composable<History> {
@@ -147,6 +148,7 @@ class MainActivity : ComponentActivity() {
                     composable<SettingsScreen> {
                         SettingsPage(
                             initialSettings = settings,
+                            repository = repository,   // add this
                             onSave = { newSettings ->
                                 scope.launch { repository.saveSettings(newSettings) }
                                 navController.popBackStack()

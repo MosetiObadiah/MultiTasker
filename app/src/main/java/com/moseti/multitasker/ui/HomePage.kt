@@ -30,7 +30,10 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,7 +46,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,9 +54,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moseti.multitasker.data.SessionStats
 import com.moseti.multitasker.services.TimerService
 import java.util.Locale
@@ -70,12 +75,13 @@ fun HomePage(
     onStop: () -> Unit,
     onNavigateToHistory: () -> Unit,
     onNavigateToSettings: () -> Unit,
-    onNavigateToLeaderboard: () -> Unit
+    onNavigateToLeaderboard: () -> Unit,
+    taskNames: List<String> ,
 ) {
     var yourName by remember { mutableStateOf("Text 2 Image Compare") }
     var platform by remember { mutableStateOf("multimango") }
     var duration by remember(defaultDuration) { mutableIntStateOf(defaultDuration) }
-    val timerState by TimerService.timerState.collectAsState()
+    val timerState by TimerService.timerState.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
@@ -132,7 +138,8 @@ fun HomePage(
                             if (yourName.isNotBlank()) {
                                 onStartTimer(yourName, platform.ifBlank { "multimango" }, duration)
                             }
-                        }
+                        },
+                        taskNames = taskNames,
                     )
                 }
 
@@ -145,14 +152,14 @@ fun HomePage(
                         Text(
                             text = timerState.sessionName,
                             style = MaterialTheme.typography.titleLarge,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Text(
                             text = timerState.platform,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(20.dp))
@@ -213,14 +220,14 @@ private fun TimerRing(timerState: TimerService.TimerState) {
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surfaceVariant,
             strokeWidth = 10.dp,
-            strokeCap = androidx.compose.ui.graphics.StrokeCap.Round
+            strokeCap = StrokeCap.Round
         )
         CircularProgressIndicator(
             progress = { progress },
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.primary,
             strokeWidth = 10.dp,
-            strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            strokeCap = StrokeCap.Round,
             trackColor = Color.Transparent
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -272,18 +279,45 @@ private fun SessionForm(
     onPlatformChange: (String) -> Unit,
     duration: Int,
     onDurationChange: (Int) -> Unit,
+    taskNames: List<String>,
     onStart: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = sessionName,
-            onValueChange = onNameChange,
-            label = { Text("Session name") },
-            placeholder = { Text("e.g. Client onboarding") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
+        var expanded by remember { mutableStateOf(false) }
+
+        ExposedDropdownMenuBox(
+            expanded = expanded,
+            onExpandedChange = { expanded = !expanded }
+        ) {
+            OutlinedTextField(
+                value = sessionName,
+                onValueChange = {
+                    onNameChange(it)
+                    expanded = true
+                },
+                label = { Text("Session name") },
+                placeholder = { Text("Select or type a task") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) }
+            )
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                val filtered = taskNames.filter { it.contains(sessionName, ignoreCase = true) }
+                filtered.forEach { name ->
+                    DropdownMenuItem(
+                        text = { Text(name) },
+                        onClick = {
+                            onNameChange(name)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = platform,

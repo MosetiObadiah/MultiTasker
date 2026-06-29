@@ -23,8 +23,9 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Divider
+import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -153,6 +154,9 @@ fun LeaderboardPage(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 contentPadding = PaddingValues(bottom = 24.dp)
                             ) {
+                                // Earnings summary
+                                item { SummarySection(sessions, filteredSessions, currentUserName, searchQuery) }
+
                                 itemsIndexed(filteredSessions) { index, session ->
                                     SessionRow(
                                         index = index + 1,
@@ -161,8 +165,7 @@ fun LeaderboardPage(
                                     )
                                 }
 
-                                // Earnings summary
-                                item { SummarySection(sessions, filteredSessions, currentUserName, searchQuery) }
+
                             }
                         }
                     }
@@ -310,7 +313,7 @@ private fun SummaryCard(
             }
 
             Spacer(Modifier.height(8.dp))
-            Divider()
+            HorizontalDivider(Modifier, DividerDefaults.Thickness, DividerDefaults.color)
             Spacer(Modifier.height(8.dp))
             SummaryRow(
                 label = "Total account money",

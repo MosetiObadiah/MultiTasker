@@ -46,7 +46,8 @@ data class Settings(
     val soundEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
     val autoUploadToSupabase: Boolean = true,
-    val displayName: String = ""
+    val displayName: String = "",
+    val taskNames: List<String> = emptyList()
 )
 
 data class SessionStats(
