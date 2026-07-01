@@ -38,6 +38,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -78,7 +79,7 @@ fun HomePage(
     onNavigateToLeaderboard: () -> Unit,
     taskNames: List<String> ,
 ) {
-    var yourName by remember { mutableStateOf("Text 2 Image Compare") }
+    var yourName by remember { mutableStateOf("") }
     var platform by remember { mutableStateOf("multimango") }
     var duration by remember(defaultDuration) { mutableIntStateOf(defaultDuration) }
     val timerState by TimerService.timerState.collectAsStateWithLifecycle()
@@ -285,29 +286,38 @@ private fun SessionForm(
     Column(modifier = Modifier.fillMaxWidth()) {
         var expanded by remember { mutableStateOf(false) }
 
+        // Auto-select the first available task name once the list loads, so
+        // Start is valid immediately without requiring an explicit tap — only
+        // runs while nothing's been picked yet or the prior pick disappeared
+        // (e.g. it was removed in Settings while this screen was open).
+        LaunchedEffect(taskNames) {
+            if (taskNames.isNotEmpty() && sessionName !in taskNames) {
+                onNameChange(taskNames.first())
+            }
+        }
+
+        val isValidSelection = taskNames.any { it.equals(sessionName, ignoreCase = true) }
+
         ExposedDropdownMenuBox(
             expanded = expanded,
-            onExpandedChange = { expanded = !expanded }
+            onExpandedChange = { if (taskNames.isNotEmpty()) expanded = !expanded }
         ) {
             OutlinedTextField(
                 value = sessionName,
-                onValueChange = {
-                    onNameChange(it)
-                    expanded = true
-                },
+                onValueChange = { /* no-op — read-only, selection happens via dropdown items only */ },
+                readOnly = true,
                 label = { Text("Session name") },
-                placeholder = { Text("Select or type a task") },
+                placeholder = { Text(if (taskNames.isEmpty()) "No task names yet — add one in Settings" else "") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable, true),
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) }
             )
             ExposedDropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false }
             ) {
-                val filtered = taskNames.filter { it.contains(sessionName, ignoreCase = true) }
-                filtered.forEach { name ->
+                taskNames.forEach { name ->
                     DropdownMenuItem(
                         text = { Text(name) },
                         onClick = {
@@ -330,19 +340,15 @@ private fun SessionForm(
         Spacer(Modifier.height(12.dp))
 
         var durationText by remember { mutableStateOf(duration.toString()) }
-
-        // Update parent's duration state when text is valid
         LaunchedEffect(durationText) {
             val parsed = durationText.toIntOrNull()
             if (parsed != null && parsed in 1..120) {
                 onDurationChange(parsed)
             }
         }
-
         OutlinedTextField(
             value = durationText,
             onValueChange = { newText ->
-                // Allow only digits, and keep it within reasonable limits
                 if (newText.isEmpty() || newText.all { it.isDigit() }) {
                     durationText = newText
                 }
@@ -358,7 +364,7 @@ private fun SessionForm(
 
         Button(
             onClick = onStart,
-            enabled = sessionName.isNotBlank(),
+            enabled = isValidSelection,
             modifier = Modifier.fillMaxWidth().height(54.dp),
             shape = RoundedCornerShape(16.dp)
         ) {

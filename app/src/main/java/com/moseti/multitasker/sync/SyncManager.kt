@@ -7,15 +7,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-enum class SyncStatus { IDLE, SYNCING, SUCCESS, ERROR }
 
+enum class SyncStatus { IDLE, SYNCING, SUCCESS, ERROR }
 class SyncManager(private val context: Context) {
 
-    // Provide a SupabaseClient for the repository
     private val supabaseClient = SupabaseClient(SupabaseConfig.SUPABASE_URL, SupabaseConfig.SUPABASE_ANON_KEY)
     private val repository = SessionRepository(context, supabaseClient)
-
-    private val deviceId = SupabaseConfig.getDeviceId(context)
 
     private val _status = MutableStateFlow(SyncStatus.IDLE)
     val status: StateFlow<SyncStatus> = _status
@@ -30,10 +27,11 @@ class SyncManager(private val context: Context) {
 
     suspend fun syncNow(): Boolean {
         _status.value = SyncStatus.SYNCING
-        // Reuse the same client (or create a new one – both fine)
         return try {
-            val pushOk = pushLocalChanges(supabaseClient)
-            val pullOk = pullRemoteChanges(supabaseClient)
+            val pushOk = pushLocalChanges()
+            repository.syncTaskNames()
+            val user = repository.getCurrentUser()
+            val pullOk = if (user != null) pullRemoteChanges(user.id) else true
             _status.value = if (pushOk && pullOk) SyncStatus.SUCCESS else SyncStatus.ERROR
             pushOk && pullOk
         } catch (e: Exception) {
@@ -43,14 +41,15 @@ class SyncManager(private val context: Context) {
         }
     }
 
-    private suspend fun pushLocalChanges(client: SupabaseClient): Boolean {
+    private suspend fun pushLocalChanges(): Boolean {
         val unsynced = repository.getUnsyncedSessions()
-        val displayName = repository.getSettings().displayName
+        val user = repository.getCurrentUser() ?: return true // nobody logged in, nothing to push
         var allOk = true
         for (session in unsynced) {
-            val ok = client.upsertSession(session, deviceId, displayName)
+            val ok = supabaseClient.upsertSession(session, session.userId, user.displayName)
             if (ok) {
                 repository.markSynced(session.id)
+                if (!session.remoteCreated) repository.markRemoteCreated(session.id)
             } else {
                 allOk = false
             }
@@ -58,22 +57,31 @@ class SyncManager(private val context: Context) {
         return allOk
     }
 
-    private suspend fun pullRemoteChanges(client: SupabaseClient): Boolean {
-        val remoteSessions = client.fetchSessions(deviceId) ?: return false
+    /** Pulls this user's sessions from Supabase, merging by updatedAt (last-write-wins). */
+    private suspend fun pullRemoteChanges(userId: String): Boolean {
+        val remoteSessions = supabaseClient.fetchSessionsForUser(userId) ?: return false
         val dao = AppDatabase.getInstance(context).sessionDao()
         for (remote in remoteSessions) {
             val local = dao.getSessionById(remote.id)
             if (local == null || remote.updatedAt > local.updatedAt) {
-                dao.upsert(remote)
+                dao.upsert(remote.copy(synced = true, remoteCreated = true))
             }
         }
         return true
     }
 
-    /** Fetches everyone's aggregated totals for the leaderboard screen. */
+
+    suspend fun pullHistoryForUser(userId: String): Boolean {
+        return try {
+            repository.refreshTaskNamesFromRemote()
+            pullRemoteChanges(userId)
+        } catch (e: Exception) {
+            android.util.Log.e("SyncManager", "pullHistoryForUser threw", e)
+            false
+        }
+    }
+
     suspend fun fetchLeaderboard(): List<com.moseti.multitasker.data.LeaderboardEntry>? {
-        // We can still create a temporary client for this specific call or reuse the instance.
-        // Reusing is fine because the client's close() is not called elsewhere.
         return try {
             supabaseClient.fetchLeaderboard(weekStartMillis())
         } catch (e: Exception) {

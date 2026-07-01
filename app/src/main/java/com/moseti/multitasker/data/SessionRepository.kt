@@ -24,12 +24,15 @@ class SessionRepository(
     private val context: Context,
     private val supabaseClient: SupabaseClient
 ) {
-
     private val dao = AppDatabase.getInstance(context).sessionDao()
+    private val userDao = AppDatabase.getInstance(context).userDao()
+    private val taskNameDao = AppDatabase.getInstance(context).taskNameDao()
+    /** Reactive, offline-first, single source of truth for the task picker + Settings list. */
+    val taskNames: Flow<List<TaskName>> = taskNameDao.getActiveTaskNames()
 
-    // ---- Sessions ----
-
-    val allSessions: Flow<List<Session>> = dao.getAllSessions()
+    /** Emits this user's sessions only. Emits empty list if nobody's logged in yet. */
+    fun sessionsForCurrentUser(userId: String): Flow<List<Session>> =
+        dao.getAllSessionsForUser(userId)
 
     suspend fun saveSession(session: Session) = dao.upsert(session)
 
@@ -39,18 +42,20 @@ class SessionRepository(
 
     suspend fun markSynced(id: String) = dao.markSynced(id)
 
+    suspend fun markRemoteCreated(id: String) = dao.markRemoteCreated(id)
+
     suspend fun deleteSession(id: String) = dao.delete(id)
 
+    suspend fun getCurrentUser(): User? = userDao.getCurrentUser()
+
     /** Computes daily/weekly/total stats. Week starts Monday 08:00, per the spec. */
-    suspend fun getStats(): SessionStats {
-        val sessions = allSessions.first()
+    suspend fun getStats(userId: String): SessionStats {
+        val sessions = sessionsForCurrentUser(userId).first()
         val completed = sessions.filter { it.status == SessionStatus.COMPLETED }
 
         val now = LocalDateTime.now()
         val today = now.toLocalDate()
 
-        // Monday 08:00 of the current week. If "now" is before Monday 08:00, the
-        // relevant week-start is still last Monday 08:00 (the week isn't over yet).
         var weekStart = now.minusDays((now.dayOfWeek.value - 1).toLong())
             .withHour(8).withMinute(0).withSecond(0).withNano(0)
         if (now.isBefore(weekStart)) {
@@ -63,7 +68,7 @@ class SessionRepository(
         return SessionStats(
             totalSessions = completed.size,
             totalTasks = completed.sumOf { it.tasksCompleted },
-            totalTimeMinutes = completed.sumOf { it.durationMinutes.toLong() },
+            totalTimeMinutes = completed.sumOf { it.getElapsedMinutes() }.toLong(),
             todaySessions = todaySessions.size,
             todayTasks = todaySessions.sumOf { it.tasksCompleted },
             weekSessions = weekSessions.size,
@@ -78,21 +83,14 @@ class SessionRepository(
         val SOUND = booleanPreferencesKey("sound_enabled")
         val VIBRATION = booleanPreferencesKey("vibration_enabled")
         val AUTO_UPLOAD = booleanPreferencesKey("auto_upload_to_supabase")
-        val DISPLAY_NAME = stringPreferencesKey("display_name")
-
-        val TASK_NAMES = stringPreferencesKey("task_names")
     }
 
     val settingsFlow: Flow<Settings> = context.dataStore.data.map { prefs ->
-        val raw = prefs[Keys.TASK_NAMES] ?: ""
-        val taskNames = if (raw.isBlank()) emptyList() else raw.split(",").map { it.trim().uppercase() }
         Settings(
             defaultDurationMinutes = prefs[Keys.DURATION] ?: 8,
             soundEnabled = prefs[Keys.SOUND] ?: true,
             vibrationEnabled = prefs[Keys.VIBRATION] ?: true,
-            autoUploadToSupabase = prefs[Keys.AUTO_UPLOAD] ?: true,
-            displayName = prefs[Keys.DISPLAY_NAME] ?: "",
-            taskNames = taskNames
+            autoUploadToSupabase = prefs[Keys.AUTO_UPLOAD] ?: true
         )
     }
 
@@ -102,8 +100,6 @@ class SessionRepository(
             prefs[Keys.SOUND] = settings.soundEnabled
             prefs[Keys.VIBRATION] = settings.vibrationEnabled
             prefs[Keys.AUTO_UPLOAD] = settings.autoUploadToSupabase
-            prefs[Keys.DISPLAY_NAME] = settings.displayName
-            prefs[Keys.TASK_NAMES] = settings.taskNames.joinToString(",") { it.uppercase() }
         }
     }
 
@@ -111,15 +107,19 @@ class SessionRepository(
 
     suspend fun fetchAllSessionsFromSupabase(): List<SessionDetail> {
         val dtos = supabaseClient.fetchAllSessions() ?: emptyList()
-        return dtos.map { dto ->
-            SessionDetail(
-                displayName = dto.display_name.ifBlank { "Unknown" },
-                sessionName = dto.name,
-                tasksCompleted = dto.tasks_completed,
-                durationMinutes = dto.duration_minutes.toLong(),
-                startTime = dto.start_time
-            )
-        }
+        return dtos
+            .filter { it.status == "COMPLETED" }
+            .map { dto ->
+                val elapsedMs = (dto.end_time ?: dto.start_time) - dto.start_time
+                SessionDetail(
+                    displayName = dto.display_name.ifBlank { "Unknown" },
+                    sessionName = dto.name,
+                    tasksCompleted = dto.tasks_completed,
+                    elapsedMinutes = elapsedMs / 60000.0,
+                    startTime = dto.start_time,
+                    status = SessionStatus.valueOf(dto.status)
+                )
+            }
     }
 
     suspend fun fetchGlobalTaskNames(): List<String> {
@@ -132,6 +132,51 @@ class SessionRepository(
 
     suspend fun removeGlobalTaskName(name: String): Boolean {
         return supabaseClient.removeTaskName(name)
+    }
+
+    suspend fun getSessionSnapshot(id: String): Session? = dao.getSessionById(id)
+
+    /** Adds a task name: write locally first (works offline), try remote immediately. */
+    suspend fun addTaskName(rawName: String) {
+        val name = rawName.trim().uppercase()
+        if (name.isBlank()) return
+        taskNameDao.upsert(TaskName(name = name, synced = false))
+        val ok = supabaseClient.addTaskName(name)
+        if (ok) taskNameDao.markSynced(name)
+        // if it fails (offline), the row stays synced=false — SyncWorker/manual sync
+        // and the addTaskName retry path below pick it up later.
+    }
+
+    /** Removes a task name: hide locally immediately, defer the actual remote delete if offline. */
+    suspend fun removeTaskName(name: String) {
+        val ok = supabaseClient.removeTaskName(name)
+        if (ok) {
+            taskNameDao.deleteLocal(name)
+        } else {
+            taskNameDao.markPendingDelete(name)
+        }
+    }
+
+    /** Called by SyncWorker/SyncManager: pushes any names added or removed while offline. */
+    suspend fun syncTaskNames() {
+        for (taskName in taskNameDao.getUnsyncedNew()) {
+            if (supabaseClient.addTaskName(taskName.name)) {
+                taskNameDao.markSynced(taskName.name)
+            }
+        }
+        for (taskName in taskNameDao.getPendingDeletes()) {
+            if (supabaseClient.removeTaskName(taskName.name)) {
+                taskNameDao.deleteLocal(taskName.name)
+            }
+        }
+    }
+
+    /** Pulls the full shared list down — called on login and periodically by sync. */
+    suspend fun refreshTaskNamesFromRemote() {
+        val remoteNames = supabaseClient.fetchAllTaskNames() ?: return
+        for (name in remoteNames) {
+            taskNameDao.upsert(TaskName(name = name, synced = true))
+        }
     }
 }
 @Serializable

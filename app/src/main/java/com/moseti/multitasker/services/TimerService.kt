@@ -46,6 +46,7 @@ class TimerService : Service() {
         const val EXTRA_DURATION = "EXTRA_DURATION"
         const val EXTRA_SESSION_NAME = "SESSION_NAME"
         const val EXTRA_PLATFORM = "PLATFORM"
+        const val EXTRA_USER_ID = "USER_ID"
 
         private val _timerState = MutableStateFlow(TimerState())
         val timerState: StateFlow<TimerState> = _timerState
@@ -59,17 +60,19 @@ class TimerService : Service() {
         val tasksCompleted: Int = 0,
         val sessionId: String = "",
         val sessionName: String = "",
-        val platform: String = "multimango"
+        val platform: String = "multimango",
+        val userId: String = ""
     )
 
     private var countDownTimer: CountDownTimer? = null
-    private var settings = Settings()
-    private lateinit var repository: SessionRepository
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var isServiceStarted = false
+    private lateinit var repository: SessionRepository
+    private lateinit var supabaseClient: SupabaseClient
+    private var settings = Settings()
 
     override fun onCreate() {
-        val supabaseClient = SupabaseClient(
+        supabaseClient = SupabaseClient(
             SupabaseConfig.SUPABASE_URL,
             SupabaseConfig.SUPABASE_ANON_KEY
         )
@@ -96,14 +99,18 @@ class TimerService : Service() {
                     val duration = intent.getLongExtra(EXTRA_DURATION, 8 * 60 * 1000)
                     val name = intent.getStringExtra(EXTRA_SESSION_NAME) ?: "Unnamed Session"
                     val platform = intent.getStringExtra(EXTRA_PLATFORM) ?: "multimango"
-                    beginNewSession(name, platform, duration)
+                    val userId = intent.getStringExtra(EXTRA_USER_ID) ?: ""
+                    beginNewSession(name, platform, duration, userId)
                 }
                 ACTION_PAUSE -> pauseTimer()
                 ACTION_RESUME -> resumeTimer()
                 ACTION_STOP -> stopTimer()
                 else -> {
                     if (!isServiceStarted) {
-                        beginNewSession("Unnamed Session", "multimango", 8 * 60 * 1000)
+                        // No userId available here — this only fires if the service is
+                        // restarted by the system without an explicit intent (rare). We
+                        // can't safely start a session with no logged-in user, so just stop.
+                        stopSelf()
                     }
                 }
             }
@@ -119,7 +126,7 @@ class TimerService : Service() {
      * This is ONLY called from a user action (Start Session button) — never from the
      * countdown's onFinish, which is the bug that was wiping tasksCompleted before.
      */
-    private fun beginNewSession(name: String, platform: String, duration: Long) {
+    private fun beginNewSession(name: String, platform: String, duration: Long, userId: String) {
         val sessionId = java.util.UUID.randomUUID().toString()
 
         _timerState.value = TimerState(
@@ -130,13 +137,15 @@ class TimerService : Service() {
             tasksCompleted = 0,
             sessionId = sessionId,
             sessionName = name,
-            platform = platform
+            platform = platform,
+            userId = userId
         )
 
         serviceScope.launch {
             repository.saveSession(
                 Session(
                     id = sessionId,
+                    userId = userId,
                     name = name,
                     platform = platform,
                     durationMinutes = (duration / 60000).toInt(),
@@ -145,6 +154,19 @@ class TimerService : Service() {
                     tasksCompleted = 0
                 )
             )
+            // Try to create the row remotely right away. If it succeeds, mark
+            // remoteCreated so completeTask() can use cheap PATCHes from here on.
+            // If it fails (offline), remoteCreated stays false and the existing
+            // dirty-flag sync (on stop / 15-min worker) will create it later via upsert.
+            val displayName = repository.getCurrentUser()?.displayName ?: ""
+            val created = supabaseClient.upsertSession(
+                repository.getSessionSnapshot(sessionId) ?: return@launch,
+                userId,
+                displayName
+            )
+            if (created) {
+                repository.markRemoteCreated(sessionId)
+            }
         }
 
         startForegroundNotification(duration)
@@ -237,24 +259,20 @@ class TimerService : Service() {
 
             if (state.sessionId.isNotEmpty()) {
                 serviceScope.launch {
-                    // 1. Read the very latest settings (in case loadSettings() hasn't run yet)
                     val currentSettings = repository.getSettings()
 
-                    // 2. Persist final state as COMPLETED
                     val dao = AppDatabase.getInstance(applicationContext).sessionDao()
                     val existing = dao.getSessionById(state.sessionId)
                     existing?.let {
-                        repository.updateSession(
-                            it.copy(
-                                endTime = System.currentTimeMillis(),
-                                status = SessionStatus.COMPLETED,
-                                tasksCompleted = state.tasksCompleted,
-                                synced = false,
-                                updatedAt = System.currentTimeMillis()
-                            )
+                        val finalSession = it.copy(
+                            endTime = System.currentTimeMillis(),
+                            status = SessionStatus.COMPLETED,
+                            tasksCompleted = state.tasksCompleted,
+                            synced = false,
+                            updatedAt = System.currentTimeMillis()
                         )
+                        repository.updateSession(finalSession)
 
-                        // 3. Sync immediately if auto-upload is on
                         if (currentSettings.autoUploadToSupabase) {
                             SyncManager(applicationContext).syncNow()
                         }
@@ -281,14 +299,33 @@ class TimerService : Service() {
 
             serviceScope.launch {
                 val dao = com.moseti.multitasker.data.AppDatabase.getInstance(applicationContext).sessionDao()
-                dao.getSessionById(state.sessionId)?.let { existing ->
-                    dao.update(
-                        existing.copy(
-                            tasksCompleted = newCount,
-                            synced = false,
-                            updatedAt = System.currentTimeMillis()
-                        )
+                val existing = dao.getSessionById(state.sessionId)
+                if (existing != null) {
+                    val updated = existing.copy(
+                        tasksCompleted = newCount,
+                        synced = false,
+                        updatedAt = System.currentTimeMillis()
                     )
+                    dao.update(updated)
+
+                    // Live sync attempt: only PATCH if we know the row exists remotely
+                    // (remoteCreated == true). If it doesn't exist yet (e.g. started
+                    // offline), don't attempt anything — the dirty `synced=false` flag
+                    // above is enough for the normal on-stop / 15-min sync to catch it
+                    // later via a full upsert, which is always correct since it carries
+                    // the whole current state, not an increment.
+                    if (updated.remoteCreated) {
+                        val patched = supabaseClient.patchTaskCount(
+                            sessionId = updated.id,
+                            tasksCompleted = newCount,
+                            updatedAt = updated.updatedAt
+                        )
+                        if (patched) {
+                            dao.markSynced(updated.id)
+                        }
+                        // if patch fails (no connectivity etc), synced stays false,
+                        // normal sync machinery picks it up — no special-casing needed.
+                    }
                 }
             }
 

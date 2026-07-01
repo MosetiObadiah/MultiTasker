@@ -8,6 +8,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,17 +21,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.moseti.multitasker.data.AuthRepository
 import com.moseti.multitasker.data.SessionDetail
 import com.moseti.multitasker.data.SessionRepository
 import com.moseti.multitasker.data.SessionStats
 import com.moseti.multitasker.data.Settings
+import com.moseti.multitasker.data.User
 import com.moseti.multitasker.services.TimerService
 import com.moseti.multitasker.sync.SupabaseClient
+import com.moseti.multitasker.sync.SupabaseConfig
 import com.moseti.multitasker.sync.SyncManager
 import com.moseti.multitasker.sync.SyncWorker
 import com.moseti.multitasker.ui.HistoryPage
 import com.moseti.multitasker.ui.HomePage
 import com.moseti.multitasker.ui.LeaderboardPage
+import com.moseti.multitasker.ui.LoginScreen
 import com.moseti.multitasker.ui.NamePromptDialog
 import com.moseti.multitasker.ui.SettingsPage
 import com.moseti.multitasker.ui.theme.MultiTaskerTheme
@@ -51,17 +58,20 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var repository: SessionRepository
     private lateinit var syncManager: SyncManager
+    private lateinit var authRepository: AuthRepository
+    private lateinit var supabaseClient: SupabaseClient
 
     private val supabaseUrl = "https://asstmcgoszlzyvgeuqmf.supabase.co"
     private val supabaseAnonKey = "sb_publishable_u8vKQT_sCq8wO2F_J_Ym8w_OdwPqyik"
-    private val supabaseClient = SupabaseClient(supabaseUrl, supabaseAnonKey)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        supabaseClient = SupabaseClient(supabaseUrl, supabaseAnonKey)
         repository = SessionRepository(this, supabaseClient)
         syncManager = SyncManager(this)
+        authRepository = AuthRepository(this, supabaseClient)
         SyncWorker.schedule(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -70,17 +80,57 @@ class MainActivity : ComponentActivity() {
             }
             requestExactAlarmPermission()
         }
-
         setContent {
             MultiTaskerTheme {
                 val navController = rememberNavController()
                 val scope = rememberCoroutineScope()
+                val taskNames by repository.taskNames.collectAsStateWithLifecycle(initialValue = emptyList())
+
+                // ---- Auth gate ----
+                var currentUser by remember { mutableStateOf<User?>(null) }
+                var authChecked by remember { mutableStateOf(false) }
+
+                LaunchedEffect(Unit) {
+                    currentUser = authRepository.getCurrentUser()
+                    authChecked = true
+                }
+
+                if (!authChecked) {
+                    // brief splash while we check Room for an existing logged-in user
+                    Box(modifier = androidx.compose.ui.Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                    return@MultiTaskerTheme
+                }
+
+                if (currentUser == null) {
+                    LoginScreen(
+                        authRepository = authRepository,
+                        onLoginSuccess = {
+                            scope.launch {
+                                currentUser = authRepository.getCurrentUser()
+                                // Pull this user's history down from Supabase right after login,
+                                // per the "redownload history on existing account" requirement.
+                                currentUser?.let { user ->
+                                    syncManager.pullHistoryForUser(user.id)
+                                }
+                            }
+                        }
+                    )
+                    return@MultiTaskerTheme
+                }
+
+                val user = currentUser!!
+
+                // Best-effort sync on launch — catches anything that built up while the app was closed.
+                LaunchedEffect(user.id) {
+                    syncManager.launchSync()
+                }
 
                 // ---- State ----
-                // Local Room sessions for HistoryPage
-                val localSessions by repository.allSessions.collectAsStateWithLifecycle(initialValue = emptyList())
+                val localSessions by repository.sessionsForCurrentUser(user.id)
+                    .collectAsStateWithLifecycle(initialValue = emptyList())
 
-                // Supabase sessions for LeaderboardPage
                 var supabaseSessions by remember { mutableStateOf<List<SessionDetail>>(emptyList()) }
                 var isFetchingSessions by remember { mutableStateOf(false) }
 
@@ -89,23 +139,10 @@ class MainActivity : ComponentActivity() {
 
                 var stats by remember { mutableStateOf(SessionStats()) }
 
-                // Recompute stats whenever local sessions change
                 LaunchedEffect(localSessions) {
-                    stats = repository.getStats()
+                    stats = repository.getStats(user.id)
                 }
 
-                // One-time name prompt
-                var settingsLoaded by remember { mutableStateOf(false) }
-                LaunchedEffect(settings) { settingsLoaded = true }
-                if (settingsLoaded && settings.displayName.isBlank()) {
-                    NamePromptDialog(
-                        onConfirm = { name ->
-                            scope.launch { repository.saveSettings(settings.copy(displayName = name)) }
-                        }
-                    )
-                }
-
-                // Supabase fetch function
                 val refreshSessions: () -> Unit = {
                     scope.launch {
                         isFetchingSessions = true
@@ -114,11 +151,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Auto-fetch when app starts (optional – but we'll do it for Leaderboard on first open)
-                // Actually, LeaderboardPage will auto-fetch via LaunchedEffect, so we don't need to fetch here.
-                // But to keep the data ready, we could fetch once. It's fine either way.
-                // We'll just define the function and let LeaderboardPage call it.
-
                 // ---- Navigation ----
                 NavHost(navController = navController, startDestination = Home) {
                     composable<Home> {
@@ -126,7 +158,7 @@ class MainActivity : ComponentActivity() {
                             stats = stats,
                             defaultDuration = settings.defaultDurationMinutes,
                             onStartTimer = { name, platform, duration ->
-                                startTimerService(name, platform, duration)
+                                startTimerService(name, platform, duration, user.id)
                             },
                             onPause = { sendTimerAction(TimerService.ACTION_PAUSE) },
                             onResume = { sendTimerAction(TimerService.ACTION_RESUME) },
@@ -134,7 +166,7 @@ class MainActivity : ComponentActivity() {
                             onNavigateToHistory = { navController.navigate(History) },
                             onNavigateToSettings = { navController.navigate(SettingsScreen) },
                             onNavigateToLeaderboard = { navController.navigate(Leaderboard) },
-                            taskNames = settings.taskNames
+                            taskNames = taskNames.map { it.name }
                         )
                     }
                     composable<History> {
@@ -148,19 +180,28 @@ class MainActivity : ComponentActivity() {
                     composable<SettingsScreen> {
                         SettingsPage(
                             initialSettings = settings,
-                            repository = repository,   // add this
+                            repository = repository,
                             onSave = { newSettings ->
                                 scope.launch { repository.saveSettings(newSettings) }
                                 navController.popBackStack()
                             },
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onLogout = {
+                                scope.launch {
+                                    authRepository.logout(syncManager)
+                                    currentUser = null
+                                    navController.navigate(Home) {
+                                        popUpTo(0) // clear back stack so Settings/History aren't reachable post-logout
+                                    }
+                                }
+                            }
                         )
                     }
                     composable<Leaderboard> {
                         LeaderboardPage(
                             sessions = supabaseSessions,
                             isLoading = isFetchingSessions,
-                            currentUserName = settings.displayName,
+                            currentUserName = user.displayName,
                             onBack = { navController.popBackStack() },
                             onRefresh = refreshSessions
                         )
@@ -170,12 +211,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startTimerService(name: String, platform: String, durationMinutes: Int) {
+    private fun startTimerService(name: String, platform: String, durationMinutes: Int, userId: String) {
         val intent = Intent(this, TimerService::class.java).apply {
             action = TimerService.ACTION_START
             putExtra(TimerService.EXTRA_DURATION, durationMinutes * 60 * 1000L)
             putExtra(TimerService.EXTRA_SESSION_NAME, name)
             putExtra(TimerService.EXTRA_PLATFORM, platform.ifEmpty { "multimango" })
+            putExtra(TimerService.EXTRA_USER_ID, userId)
         }
         startForegroundService(intent)
     }
@@ -191,6 +233,16 @@ class MainActivity : ComponentActivity() {
                 val intent = Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
                 startActivity(intent)
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Best-effort: fires a sync attempt whenever the activity stops (backgrounded,
+        // navigated away from, or about to be destroyed). Not guaranteed to complete —
+        // the 15-min SyncWorker and on-stop-session sync remain the real safety net.
+        if (::syncManager.isInitialized) {
+            syncManager.launchSync()
         }
     }
 }

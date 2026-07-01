@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.moseti.multitasker.data.SessionDetail
+import com.moseti.multitasker.data.SessionStatus
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -54,6 +55,9 @@ import java.util.Locale
 
 // ---- Constants ----
 private const val HOURLY_RATE = 17.0
+
+private fun calculateEarnings(elapsedMinutes: Double): Double =
+    elapsedMinutes * (HOURLY_RATE / 60.0)
 private val dateFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm").withZone(ZoneId.systemDefault())
 
 // ---- Helpers ----
@@ -63,7 +67,6 @@ private fun formatMoney(amount: Double): String =
 private fun calculateEarnings(minutes: Long): Double =
     minutes.toDouble() * (HOURLY_RATE / 60.0)
 
-// ---- Page ----
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LeaderboardPage(
@@ -75,13 +78,17 @@ fun LeaderboardPage(
 ) {
     var searchQuery by remember { mutableStateOf("") }
 
-    // Auto‑refresh when first displayed
     LaunchedEffect(Unit) { onRefresh() }
 
-    // Filter by display name
-    val filteredSessions = remember(sessions, searchQuery) {
-        if (searchQuery.isBlank()) sessions
-        else sessions.filter { it.displayName.contains(searchQuery, ignoreCase = true) }
+    // Hard gate: regardless of what onRefresh() or the caller supplies, only
+    // COMPLETED sessions are ever allowed to flow into earnings/task math below.
+    // This is intentionally redundant with the server-side and repository-level
+    // filters — money calculations should never depend on a single point of failure.
+    val completedSessions = remember(sessions) { sessions.filter { it.status == SessionStatus.COMPLETED } }
+
+    val filteredSessions = remember(completedSessions, searchQuery) {
+        if (searchQuery.isBlank()) completedSessions
+        else completedSessions.filter { it.displayName.contains(searchQuery, ignoreCase = true) }
     }
 
     Scaffold(
@@ -106,17 +113,16 @@ fun LeaderboardPage(
         Box(modifier = Modifier.fillMaxSize().padding(paddingValues)) {
             when {
                 // Initial load: full‑screen spinner
-                isLoading && sessions.isEmpty() -> {
+                isLoading && completedSessions.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                 }
 
-                // No data at all
-                sessions.isEmpty() -> {
+                completedSessions.isEmpty() -> {
                     EmptyState(
                         icon = Icons.Filled.Group,
-                        title = "No sessions yet",
+                        title = "No completed sessions yet",
                         subtitle = "Finish a session and sync to see it here"
                     )
                 }
@@ -142,11 +148,7 @@ fun LeaderboardPage(
 
                         // No matches after filtering
                         if (filteredSessions.isEmpty()) {
-                            EmptyState(
-                                icon = null,
-                                title = "No matching sessions",
-                                subtitle = "Try a different name"
-                            )
+                            EmptyState(icon = null, title = "No matching sessions", subtitle = "Try a different name")
                         } else {
                             // Scrollable session list + summary
                             LazyColumn(
@@ -154,9 +156,7 @@ fun LeaderboardPage(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 contentPadding = PaddingValues(bottom = 24.dp)
                             ) {
-                                // Earnings summary
-                                item { SummarySection(sessions, filteredSessions, currentUserName, searchQuery) }
-
+                                item { SummarySection(completedSessions, completedSessions, filteredSessions, currentUserName, searchQuery) }
                                 itemsIndexed(filteredSessions) { index, session ->
                                     SessionRow(
                                         index = index + 1,
@@ -164,8 +164,6 @@ fun LeaderboardPage(
                                         isCurrentUser = session.displayName.equals(currentUserName, ignoreCase = true)
                                     )
                                 }
-
-
                             }
                         }
                     }
@@ -221,7 +219,7 @@ private fun SessionRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "${dateFormatter.format(Instant.ofEpochMilli(session.startTime))} · ${session.durationMinutes} min",
+                    text = "${dateFormatter.format(Instant.ofEpochMilli(session.startTime))} · ${"%.0f".format(session.elapsedMinutes)} min",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -234,7 +232,7 @@ private fun SessionRow(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = formatMoney(calculateEarnings(session.durationMinutes)),
+                    text = formatMoney(calculateEarnings(session.elapsedMinutes)),
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -252,14 +250,17 @@ private fun SessionRow(
 @Composable
 private fun SummarySection(
     allSessions: List<SessionDetail>,
+    completedSessions: List<SessionDetail>,
     filteredSessions: List<SessionDetail>,
     currentUserName: String,
     searchQuery: String
 ) {
-    // Your total (all sessions with your name)
+    // Your total (all your completed sessions, not just the filtered/searched view)
+    val filteredEarnings = filteredSessions.sumOf { calculateEarnings(it.elapsedMinutes) }
+
     val yourEarnings = allSessions
         .filter { it.displayName.equals(currentUserName, ignoreCase = true) }
-        .sumOf { calculateEarnings(it.durationMinutes) }
+        .sumOf { calculateEarnings(it.elapsedMinutes) }
         .takeIf { it > 0.0 }
 
     // Searched user total (only if query matches exactly one distinct person and not you)
@@ -272,11 +273,11 @@ private fun SummarySection(
     val searchedEarnings = searchedUserName?.let { name ->
         filteredSessions
             .filter { it.displayName.equals(name, ignoreCase = true) }
-            .sumOf { calculateEarnings(it.durationMinutes) }
+            .sumOf { calculateEarnings(it.elapsedMinutes) }
     }
 
     // Grand total
-    val accountTotal = allSessions.sumOf { calculateEarnings(it.durationMinutes) }
+    val accountTotal = completedSessions.sumOf { calculateEarnings(it.elapsedMinutes) }
 
     SummaryCard(
         yourEarnings = yourEarnings,

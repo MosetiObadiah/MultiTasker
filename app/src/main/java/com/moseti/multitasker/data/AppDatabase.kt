@@ -15,10 +15,12 @@ class Converters {
     fun toStatus(value: String): SessionStatus = SessionStatus.valueOf(value)
 }
 
-@Database(entities = [Session::class], version = 1, exportSchema = true)
+@Database(entities = [Session::class, User::class, TaskName::class], version = 3, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun sessionDao(): SessionDao
+    abstract fun userDao(): UserDao
+    abstract fun taskNameDao(): TaskNameDao
 
     companion object {
         @Volatile
@@ -30,7 +32,9 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "multitasker.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(true)
+                    .build().also { INSTANCE = it }
             }
         }
     }

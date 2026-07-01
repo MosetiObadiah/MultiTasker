@@ -8,13 +8,16 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.http.parameters
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
+import kotlin.collections.map
 
 /**
  * Thin wrapper around Supabase's auto-generated PostgREST API.
@@ -36,26 +39,122 @@ class SupabaseClient(
         }
     }
 
+    suspend fun findOwnerByName(name: String): OwnerDto? {
+        return try {
+            val response = client.get("$supabaseUrl/rest/v1/owners") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+                url {
+                    parameters.append("name", "eq.$name")
+                    parameters.append("select", "*")
+                }
+            }
+            json.decodeFromString<List<OwnerDto>>(response.bodyAsText()).firstOrNull()
+        } catch (e: Exception) {
+            android.util.Log.e("SupabaseClient", "findOwnerByName threw", e)
+            null
+        }
+    }
+
+    suspend fun findUserByUsername(ownerId: String, username: String): UserDto? {
+        return try {
+            val response = client.get("$supabaseUrl/rest/v1/users") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+                url {
+                    parameters.append("owner_id", "eq.$ownerId")
+                    parameters.append("username", "eq.$username")
+                    parameters.append("select", "*")
+                }
+            }
+            json.decodeFromString<List<UserDto>>(response.bodyAsText()).firstOrNull()
+        } catch (e: Exception) {
+            android.util.Log.e("SupabaseClient", "findUserByUsername threw", e)
+            null
+        }
+    }
+
+    suspend fun createUser(newUser: NewUserDto): UserDto? {
+        return try {
+            val response = client.post("$supabaseUrl/rest/v1/users") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+                header("Prefer", "return=representation")
+                contentType(ContentType.Application.Json)
+                setBody(newUser)
+            }
+            if (response.status.value !in 200..299) {
+                android.util.Log.e("SupabaseClient", "createUser failed: ${response.status} ${response.bodyAsText()}")
+                return null
+            }
+            json.decodeFromString<List<UserDto>>(response.bodyAsText()).firstOrNull()
+        } catch (e: Exception) {
+            android.util.Log.e("SupabaseClient", "createUser threw", e)
+            null
+        }
+    }
+
+    suspend fun findAllOwners(): List<OwnerDto> {
+        return try {
+            val response = client.get("$supabaseUrl/rest/v1/owners") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+                url { parameters.append("select", "*") }
+            }
+            json.decodeFromString<List<OwnerDto>>(response.bodyAsText())
+        } catch (e: Exception) {
+            android.util.Log.e("SupabaseClient", "findAllOwners threw", e)
+            emptyList()
+        }
+    }
+
+    /**
+     * Lightweight live-sync call for completeTask(): only updates tasks_completed and
+     * updated_at, not the whole row. PATCH on a nonexistent row matches 0 rows and
+     * returns 200/204 with no error — by design we only call this when remoteCreated
+     * is true, so that's not a concern here, but worth knowing if this method is ever
+     * reused elsewhere.
+     */
+    suspend fun patchTaskCount(sessionId: String, tasksCompleted: Int, updatedAt: Long): Boolean {
+        return try {
+            val response = client.patch("$supabaseUrl/rest/v1/sessions") {
+                header("apikey", supabaseKey)
+                header("Authorization", "Bearer $supabaseKey")
+                header("Prefer", "return=minimal")
+                contentType(ContentType.Application.Json)
+                url { parameters.append("id", "eq.$sessionId") }
+                setBody(TaskCountPatchDto(tasksCompleted, updatedAt))
+            }
+            response.status.value in 200..299
+        } catch (e: Exception) {
+            android.util.Log.e("SupabaseClient", "patchTaskCount threw", e)
+            false
+        }
+    }
+
+    @kotlinx.serialization.Serializable
+    data class TaskCountPatchDto(
+        @kotlinx.serialization.SerialName("tasks_completed") val tasksCompleted: Int,
+        @kotlinx.serialization.SerialName("updated_at") val updatedAt: Long
+    )
+
     /**
      * Upserts a session row. Uses the `Prefer: resolution=merge-duplicates` header so
      * re-syncing the same session id (e.g. after a task count changes) updates the row
      * instead of erroring on a primary-key conflict.
      */
-    suspend fun upsertSession(session: Session, deviceId: String, displayName: String): Boolean {
+    suspend fun upsertSession(session: Session, userId: String, displayName: String): Boolean {
         return try {
             val response = client.post("$supabaseUrl/rest/v1/sessions") {
                 header("apikey", supabaseKey)
                 header("Authorization", "Bearer $supabaseKey")
                 header("Prefer", "resolution=merge-duplicates,return=minimal")
                 contentType(ContentType.Application.Json)
-                setBody(SupabaseSessionDto.fromSession(session, deviceId, displayName))
+                setBody(SupabaseSessionDto.fromSession(session, userId, displayName))
             }
             val ok = response.status.value in 200..299
             if (!ok) {
-                android.util.Log.e(
-                    "SupabaseClient",
-                    "upsertSession failed: status=${response.status} body=${response.bodyAsText()}"
-                )
+                android.util.Log.e("SupabaseClient", "upsertSession failed: status=${response.status} body=${response.bodyAsText()}")
             }
             ok
         } catch (e: Exception) {
@@ -64,13 +163,13 @@ class SupabaseClient(
         }
     }
 
-    suspend fun fetchSessions(deviceId: String): List<Session>? {
+    suspend fun fetchSessionsForUser(userId: String): List<Session>? {
         return try {
             val response = client.get("$supabaseUrl/rest/v1/sessions") {
                 header("apikey", supabaseKey)
                 header("Authorization", "Bearer $supabaseKey")
                 url {
-                    parameters.append("device_id", "eq.$deviceId")
+                    parameters.append("user_id", "eq.$userId")
                     parameters.append("order", "start_time.desc")
                 }
             }
@@ -132,6 +231,7 @@ class SupabaseClient(
                 header("Authorization", "Bearer $supabaseKey")
                 url {
                     parameters.append("select", "*")
+                    parameters.append("status", "eq.COMPLETED")
                     parameters.append("order", "start_time.desc")
                 }
             }
@@ -207,7 +307,7 @@ data class LeaderboardRowDto(
 @kotlinx.serialization.Serializable
 data class SupabaseSessionDto(
     val id: String,
-    val device_id: String,
+    val user_id: String,
     val display_name: String = "",
     val name: String,
     val platform: String,
@@ -220,6 +320,7 @@ data class SupabaseSessionDto(
 ) {
     fun toSession() = Session(
         id = id,
+        userId = user_id,
         name = name,
         platform = platform,
         durationMinutes = duration_minutes,
@@ -228,13 +329,14 @@ data class SupabaseSessionDto(
         status = com.moseti.multitasker.data.SessionStatus.valueOf(status),
         tasksCompleted = tasks_completed,
         synced = true,
+        remoteCreated = true,
         updatedAt = updated_at
     )
 
     companion object {
-        fun fromSession(session: Session, deviceId: String, displayName: String) = SupabaseSessionDto(
+        fun fromSession(session: Session, userId: String, displayName: String) = SupabaseSessionDto(
             id = session.id,
-            device_id = deviceId,
+            user_id = userId,
             display_name = displayName,
             name = session.name,
             platform = session.platform,

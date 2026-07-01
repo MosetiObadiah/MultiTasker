@@ -16,17 +16,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -40,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moseti.multitasker.data.SessionRepository
 import com.moseti.multitasker.data.Settings
 import kotlinx.coroutines.launch
@@ -50,22 +55,18 @@ fun SettingsPage(
     initialSettings: Settings,
     repository: SessionRepository,
     onSave: (Settings) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onLogout: () -> Unit
 ) {
     var settings by remember(initialSettings) { mutableStateOf(initialSettings) }
     var durationText by remember(initialSettings) {
         mutableStateOf(initialSettings.defaultDurationMinutes.toString())
     }
     var newTaskName by remember { mutableStateOf("") }
-    var globalTaskNames by remember { mutableStateOf<List<String>>(emptyList()) }
-    var isLoadingTasks by remember { mutableStateOf(false) }
+    val taskNames by repository.taskNames.collectAsStateWithLifecycle(initialValue = emptyList())
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        isLoadingTasks = true
-        globalTaskNames = repository.fetchGlobalTaskNames()
-        isLoadingTasks = false
-    }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -88,17 +89,6 @@ fun SettingsPage(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
-            SectionLabel("Your name")
-            OutlinedTextField(
-                value = settings.displayName,
-                onValueChange = { settings = settings.copy(displayName = it) },
-                label = { Text("Display name") },
-                placeholder = { Text("Shown on the leaderboard") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
             Spacer(Modifier.height(20.dp))
             SectionLabel("Timer")
             OutlinedTextField(
@@ -129,11 +119,10 @@ fun SettingsPage(
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        val name = newTaskName.trim().uppercase()
+                        val name = newTaskName.trim()
                         if (name.isNotBlank()) {
                             scope.launch {
-                                repository.addGlobalTaskName(name)
-                                globalTaskNames = repository.fetchGlobalTaskNames()
+                                repository.addTaskName(name)
                                 newTaskName = ""
                             }
                         }
@@ -144,30 +133,30 @@ fun SettingsPage(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            if (isLoadingTasks) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp))
-            } else if (globalTaskNames.isNotEmpty()) {
+            if (taskNames.isNotEmpty()) {
                 Column {
-                    globalTaskNames.forEach { name ->
+                    taskNames.forEach { taskName ->
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    taskName.name,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
                                 IconButton(onClick = {
-                                    scope.launch {
-                                        repository.removeGlobalTaskName(name)
-                                        globalTaskNames = repository.fetchGlobalTaskNames()
-                                    }
+                                    scope.launch { repository.removeTaskName(taskName.name) }
                                 }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Remove $name")
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove ${taskName.name}"
+                                    )
                                 }
                             }
                         }
@@ -207,7 +196,40 @@ fun SettingsPage(
             ) {
                 Text("Save settings", style = MaterialTheme.typography.titleMedium)
             }
+
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = { showLogoutConfirm = true },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.error
+                )
+            ) {
+                Text("Log out", style = MaterialTheme.typography.titleMedium)
+            }
         }
+    }
+
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            title = { Text("Log out?") },
+            text = { Text("Your synced sessions stay backed up. Unsynced data on this device may be lost if you log out before it finishes syncing.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLogoutConfirm = false
+                    onLogout()
+                }) {
+                    Text("Log out", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 

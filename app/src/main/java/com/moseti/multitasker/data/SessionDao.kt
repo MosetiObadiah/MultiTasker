@@ -35,4 +35,13 @@ interface SessionDao {
 
     @Query("SELECT * FROM sessions WHERE startTime >= :since AND status = 'COMPLETED'")
     suspend fun getCompletedSince(since: Long): List<Session>
+
+    @Query("SELECT * FROM sessions WHERE userId = :userId ORDER BY startTime DESC")
+    fun getAllSessionsForUser(userId: String): Flow<List<Session>>
+
+    @Query("UPDATE sessions SET remoteCreated = 1 WHERE id = :id")
+    suspend fun markRemoteCreated(id: String)
+
+    @Query("DELETE FROM sessions WHERE userId != :userId")
+    suspend fun clearOtherUsersSessions(userId: String)
 }
